@@ -14,6 +14,11 @@ use std::path::{Path, PathBuf};
 use syn::{Expr, ExprLit, ItemMod, Lit, Meta};
 use walkdir::WalkDir;
 
+pub(crate) fn walk_source_tree(root: &Path) -> WalkDir {
+    // Bound open directories even when following links through a deep source tree.
+    WalkDir::new(root).follow_links(true).max_open(10)
+}
+
 /// Convert file path to module path relative to the source root.
 ///
 /// Examples:
@@ -66,8 +71,7 @@ pub(crate) fn file_path_to_module_path(file_path: &Path, src_root: &Path) -> Str
 /// is located in a path containing hidden directories (e.g., `/home/user/.local/projects/`).
 /// See: https://github.com/nwiizo/cargo-coupling/issues/7
 pub(crate) fn rs_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
-    WalkDir::new(dir)
-        .follow_links(true)
+    walk_source_tree(dir)
         .into_iter()
         .filter_entry(|entry| {
             entry.depth() == 0 || !is_skipped_component(&entry.file_name().to_string_lossy())
@@ -85,8 +89,7 @@ pub(crate) fn rs_files_excluding_nested_packages(
     manifest_path: &Path,
 ) -> impl Iterator<Item = PathBuf> {
     let manifest_path = normalized_path(manifest_path);
-    WalkDir::new(dir)
-        .follow_links(true)
+    walk_source_tree(dir)
         .into_iter()
         .filter_entry(move |entry| {
             should_descend_workspace_source(entry.path(), dir, &manifest_path)
