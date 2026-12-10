@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use cargo_metadata::{Metadata, MetadataCommand, PackageId, TargetKind};
 use thiserror::Error;
 
+use crate::discovery::walk_source_tree;
+
 /// Errors that can occur during workspace analysis
 #[derive(Error, Debug)]
 pub enum WorkspaceError {
@@ -239,8 +241,7 @@ impl WorkspaceInfo {
                         continue;
                     }
 
-                    for entry in walkdir::WalkDir::new(source_root)
-                        .follow_links(true)
+                    for entry in walk_source_tree(source_root)
                         .into_iter()
                         .filter_map(|e| e.ok())
                     {

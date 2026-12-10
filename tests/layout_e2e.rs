@@ -15,6 +15,35 @@ fn create_dir(path: &Path) {
     fs::create_dir_all(path).expect("create fixture directory");
 }
 
+#[cfg(unix)]
+#[test]
+fn deep_source_tree_is_discovered_with_limited_open_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut deepest = tmp.path().to_owned();
+    for _ in 0..40 {
+        deepest.push("nested");
+    }
+    create_dir(&deepest);
+    write(&tmp.path().join("root.rs"), "pub fn root() {}");
+    write(&deepest.join("leaf.rs"), "pub fn leaf() {}");
+
+    // Limit only the CLI child, leaving other tests' descriptors unaffected.
+    let output = std::process::Command::new("sh")
+        .args(["-c", "ulimit -n 64 && exec \"$@\"", "sh"])
+        .arg(env!("CARGO_BIN_EXE_cargo-coupling"))
+        .args(["coupling", "--json"])
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["summary"]["total_modules"], 2);
+}
+
 fn analyze(root: &Path) -> ProjectMetrics {
     analyze_workspace_with_config(root, &CompiledConfig::empty()).expect("analyze fixture")
 }
