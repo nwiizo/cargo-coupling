@@ -226,7 +226,12 @@ pub(super) fn scenarios(
         let mut observations: Vec<_> = edges.iter()
             .filter_map(|edge| compare_observation(scenario, edge))
             .collect();
-        let delta = |row: &ScenarioObservation| row.hypothetical.balance - row.current.balance;
+        // Scores are in [0, 1]. Treat roundoff in decimal assumptions such as
+        // 0.35 - 0.10 as a tie for both ranking and counts. Keep raw scores.
+        let delta = |row: &ScenarioObservation| {
+            let difference = row.hypothetical.balance - row.current.balance;
+            if difference.abs() <= f64::EPSILON { 0.0 } else { difference }
+        };
         observations.sort_by(|a, b| {
             delta(a).total_cmp(&delta(b))
                 .then_with(|| (&a.source, &a.target, &a.file_path, a.line, &a.observed_usage)
@@ -405,6 +410,37 @@ mod tests {
             balance: balance(strength, 1.0, 1.0),
             profile: ChangeProfile::from_values(strength, 1.0, 1.0),
             unknowns: vec![],
+        }
+    }
+
+    #[test]
+    fn scenario_counts_ignore_roundoff_but_keep_small_changes() {
+        for (strength, distance, improved, worsened) in [
+            ("0.35", "0.10", 0, 0),
+            ("0.55", "0.30", 0, 0),
+            ("0.350000000001", "0.10", 1, 0),
+            ("0.349999999999", "0.10", 0, 1),
+        ] {
+            let context = DesignContext::parse(&format!(
+                r#"
+version = 1
+[[scenarios]]
+name = "decimal inputs"
+description = "Compare with the original gap of 0.25"
+[[scenarios.changes]]
+source = "consumer"
+target = "provider"
+strength = {strength}
+distance = {distance}
+"#
+            ))
+            .unwrap();
+            let result = scenarios(&[edge(0.75)], &context, &mut vec![]).remove(0);
+            assert_eq!(
+                (result.improved_edges, result.worsened_edges),
+                (improved, worsened),
+                "{strength} - {distance}"
+            );
         }
     }
 

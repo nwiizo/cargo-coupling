@@ -180,7 +180,9 @@ cargo coupling --design --json --exclude-tests --context docs/examples/design-co
 the same source location and usage for both `current` and `hypothetical`.
 Both states include all three dimensions, the score and the profile. Counts
 refer to individual observations, including repeated references between the
-same modules. Equal scores count toward neither improvement nor worsening.
+same modules. For ordering and counts, differences of at most `f64::EPSILON`
+on the 0–1 scale count as ties. This keeps a decimal gap such as 0.35 − 0.10
+from being reported as a decline from 0.25. JSON scores retain full precision.
 Text shows up to five rows per scenario. In **Scenarios**, expand the
 observations to inspect the full comparison and open the corresponding source.
 
