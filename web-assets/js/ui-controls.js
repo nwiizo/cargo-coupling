@@ -3,7 +3,7 @@
 // =====================================================
 
 import { state, setSelectedNode, setSelectedEdge, setCenterMode } from './state.js';
-import { t, tf } from './i18n.js';
+import { t, tf, changeProfileRows } from './i18n.js';
 import { applyLayout, clearHighlights, centerOnNode, focusOnNode, highlightNeighbors, highlightDependencyPath, analyzeCoupling, edgeDataToDetails, getHealthColor } from './coupling-graph-2d.js';
 import { refresh3dGraph, focusLink3d, focusNode3d, fitActiveGraph } from './coupling-graph-3d.js';
 import { debounce, escapeHtml } from './utils.js';
@@ -820,6 +820,10 @@ export function showEdgeDetails(data) {
             <span class="detail-label">${t('classification')}:</span>
             <span>${escapeHtml(state.currentLang === 'ja' ? (data.classificationJa || data.classification || '-') : (data.classification || '-'))}</span>
         </div>
+        ${changeProfileRows(data.profile).map(([label, value]) => `
+        <div class="detail-row">
+            <span class="detail-label">${label}:</span><span>${value}</span>
+        </div>`).join('')}
         ${connascence ? `
             <div class="connascence-info">
                 <span class="connascence-type">${escapeHtml(connascence.type || connascence.connascence_type || 'Identity')}</span>

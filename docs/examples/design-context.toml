@@ -45,6 +45,18 @@ source = "*web::design"
 target = "*design::assessment"
 strength = 0.25
 
+[[scenarios]]
+name = "Change how planning uses the graph and scoring rules"
+description = "Suppose graph traversal changes frequently while a narrower scoring contract hides the scoring algorithm. Check whether the two effects offset each other."
+[[scenarios.changes]]
+source = "design::planning"
+target = "design::graph"
+volatility = 1.0
+[[scenarios.changes]]
+source = "design::planning"
+target = "balance::score"
+strength = 0.25
+
 [[decisions]]
 id = "retain-shared-assessment"
 modules = ["design::assessment", "web::design"]

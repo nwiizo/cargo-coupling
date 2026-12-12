@@ -475,6 +475,7 @@ impl ProjectMetrics {
     /// Volatility, and Balance Classification dimensions.
     pub fn calculate_dimension_stats(&self) -> DimensionStats {
         let mut stats = DimensionStats::default();
+        let modules = ModuleIndex::new(&self.modules, &self.workspace_members);
 
         for coupling in &self.couplings {
             // Count strength distribution
@@ -495,18 +496,16 @@ impl ProjectMetrics {
             }
 
             // Count volatility distribution
-            match coupling.volatility {
+            let volatility = modules.effective_volatility(coupling);
+            match volatility {
                 Volatility::Low => stats.volatility_counts.low += 1,
                 Volatility::Medium => stats.volatility_counts.medium += 1,
                 Volatility::High => stats.volatility_counts.high += 1,
             }
 
             // Classify and count balance
-            let classification = BalanceClassification::classify(
-                coupling.strength,
-                coupling.distance,
-                coupling.volatility,
-            );
+            let classification =
+                BalanceClassification::classify(coupling.strength, coupling.distance, volatility);
             match classification {
                 BalanceClassification::HighCohesion => stats.balance_counts.high_cohesion += 1,
                 BalanceClassification::LooseCoupling => stats.balance_counts.loose_coupling += 1,

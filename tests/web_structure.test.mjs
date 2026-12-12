@@ -8,6 +8,7 @@ import { render3dMode } from '../web-assets/js/coupling-graph-3d.js';
 import { state, setGraph3d } from '../web-assets/js/state.js';
 import { populateCriticalIssues } from '../web-assets/js/panels-and-jobs.js';
 import { showFocusedIssueDetails } from '../web-assets/js/ui-controls.js';
+import { changeProfileRows } from '../web-assets/js/i18n.js';
 
 test('critical panel lists backend high and critical findings only', context => {
     const previousGraph = state.graphData;
@@ -91,7 +92,8 @@ test('parallel observations retain one real assessment independent of input orde
     } };
     const distant = { id: 'e2', source: 'a', target: 'b', dimensions: {
         strength: { value: .75, label: 'Functional' }, distance: { value: .5, label: 'DifferentModule' },
-        volatility: { value: 1, label: 'High' }, balance: { value: .25, label: 'NeedsRefactoring', classification: 'Global Complexity' },
+        volatility: { value: 1, label: 'High' }, balance: { value: .25, label: 'NeedsRefactoring', classification: 'Global Complexity',
+            profile: { unstable: true, high_change_cost: true, high_maintenance_effort: true } },
     } };
     const first = buildElements({ nodes, edges: [cohesive, distant] });
     const reverse = buildElements({ nodes, edges: [distant, cohesive] });
@@ -101,7 +103,21 @@ test('parallel observations retain one real assessment independent of input orde
     assert.equal(edge.distance, 'DifferentModule');
     assert.equal(edge.balanceLabel, 'NeedsRefactoring');
     assert.equal(edge.classification, 'Global Complexity');
+    assert.deepEqual(edge.profile, distant.dimensions.balance.profile);
     assert.equal(edge.count, 2);
+});
+
+test('change profile shows independent backend estimates and leaves missing evidence unknown', context => {
+    const language = state.currentLang;
+    context.after(() => { state.currentLang = language; });
+    state.currentLang = 'en';
+    assert.deepEqual(changeProfileRows(null), []);
+    const close = { unstable: true, high_change_cost: false, high_maintenance_effort: false };
+    const distant = { unstable: false, high_change_cost: true };
+    assert.deepEqual(changeProfileRows(close, distant).map(([, value]) => value),
+        ['High → Low', 'Low → High', 'Low → Unknown']);
+    state.currentLang = 'ja';
+    assert.deepEqual(changeProfileRows(close).map(([, value]) => value), ['高', '低', '低']);
 });
 
 test('selecting a finding inspects its observation even when the 2D edge is aggregated', context => {

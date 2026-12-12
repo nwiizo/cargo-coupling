@@ -96,6 +96,12 @@ export const I18N = {
         temporal_evidence_only: 'Co-change is editing history. Shared knowledge and model dimensions need separate evidence; these edges appear in the network, not Dimension Space.',
         balanced_dimensions: 'Balanced Coupling dimensions',
         classification: 'Classification',
+        global_complexity: 'Global Complexity',
+        unstable: 'Change propagation',
+        high_change_cost: 'Cost if propagated',
+        high_maintenance_effort: 'Maintenance effort',
+        level_high: 'High',
+        level_low: 'Low',
         connascence_not_detected: 'Connascence not detected for this coupling',
         assessment: 'Assessment',
         source_location: 'Source location',
@@ -147,8 +153,8 @@ export const I18N = {
         legend_wider_edge: 'Wider edge: stronger integration knowledge',
         legend_high_cohesion_rule: 'High Cohesion: strong + close',
         legend_loose_coupling_rule: 'Loose Coupling: weak + far',
-        legend_acceptable_rule: 'Acceptable: strong + far but stable',
-        legend_local_complexity_rule: 'Local Complexity: weak + close',
+        legend_acceptable_rule: 'Acceptable: strong + far or weak + close with low/medium volatility',
+        legend_local_complexity_rule: 'Local Complexity: weak + close + volatile',
         legend_global_complexity_rule: 'Global Complexity: strong + far + volatile',
         legend_x_axis: 'X axis: integration strength',
         legend_y_axis: 'Y axis: distance / cost of change',
@@ -292,6 +298,12 @@ export const I18N = {
         temporal_evidence_only: '共変更は編集履歴です。共有知識や各次元の判定には別の根拠が必要です。これらの辺はネットワークに表示し、次元空間には配置しません。',
         balanced_dimensions: 'Balanced Couplingの次元',
         classification: '分類',
+        global_complexity: 'グローバル複雑性',
+        unstable: '変更の波及しやすさ',
+        high_change_cost: '波及時の負担',
+        high_maintenance_effort: '保守負担',
+        level_high: '高',
+        level_low: '低',
         connascence_not_detected: 'この結合ではコナーセンスは検出されていません',
         assessment: '評価',
         source_location: 'ソース位置',
@@ -343,8 +355,8 @@ export const I18N = {
         legend_wider_edge: '太いエッジ: 統合知識が強い',
         legend_high_cohesion_rule: '高凝集: 強い + 近い',
         legend_loose_coupling_rule: '疎結合: 弱い + 遠い',
-        legend_acceptable_rule: '許容可能: 強い + 遠いが安定',
-        legend_local_complexity_rule: '局所複雑性: 弱い + 近い',
+        legend_acceptable_rule: '許容可能: 強く遠い、または弱く近い結合で変動性が低〜中',
+        legend_local_complexity_rule: '局所複雑性: 弱い + 近い + 高い変動性',
         legend_global_complexity_rule: 'グローバル複雑性: 強い + 遠い + 高変更頻度',
         legend_x_axis: 'X軸: 統合強度',
         legend_y_axis: 'Y軸: 距離 / 変更コスト',
@@ -404,6 +416,15 @@ export const I18N = {
  */
 export function t(key) {
     return I18N[state.currentLang][key] || I18N.en[key] || key;
+}
+
+// Both inspectors display Rust's assessment, including profiles from older snapshots.
+export function changeProfileRows(profile, hypothetical) {
+    if (!profile) return [];
+    const level = value => typeof value === 'boolean' ? t(value ? 'level_high' : 'level_low') : t('unknown');
+    return ['unstable', 'high_change_cost', 'high_maintenance_effort'].map(key => [
+        t(key), hypothetical ? `${level(profile[key])} → ${level(hypothetical[key])}` : level(profile[key])
+    ]);
 }
 
 export function tf(key, values = {}) {

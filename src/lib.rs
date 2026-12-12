@@ -33,8 +33,8 @@
 //!
 //! - Strong coupling + close distance = Good (locality)
 //! - Weak coupling + far distance = Good (loose coupling)
-//! - Strong coupling + far distance = Bad (global complexity)
-//! - High volatility + strong coupling = Bad (cascading changes)
+//! - Strong and distant or weak and close relationships merit review
+//!   when the provider is volatile. Low volatility can compensate for either.
 
 pub mod analyzer;
 pub mod balance;
@@ -50,6 +50,7 @@ pub mod manifest;
 pub mod metrics;
 mod paths;
 pub mod report;
+mod test_code;
 pub mod volatility;
 pub mod web;
 pub mod workspace;
@@ -89,8 +90,8 @@ pub use metrics::dimensions::{
     Distance, IntegrationStrength, MetricsConfig, Subdomain, Visibility,
 };
 pub use metrics::module::{
-    BalanceClassification, BalanceCounts, DimensionStats, DistanceCounts, FunctionDefinition,
-    ModuleMetrics, StrengthCounts, TypeDefinition, VolatilityCounts,
+    BalanceClassification, BalanceCounts, ChangeProfile, DimensionStats, DistanceCounts,
+    FunctionDefinition, ModuleMetrics, StrengthCounts, TypeDefinition, VolatilityCounts,
 };
 pub use metrics::project::{CircularDependencySummary, ProjectMetrics};
 pub use report::{

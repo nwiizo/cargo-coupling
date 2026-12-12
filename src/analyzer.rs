@@ -12,7 +12,7 @@ use rayon::prelude::*;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::{
-    Expr, ExprCall, ExprField, ExprMethodCall, ExprStruct, File, FnArg, ItemFn, ItemImpl, ItemMod,
+    Expr, ExprCall, ExprField, ExprMethodCall, ExprStruct, FnArg, ItemFn, ItemImpl, ItemMod,
     ItemStruct, ItemTrait, ItemUse, ReturnType, Signature, Type, UseTree,
 };
 use thiserror::Error;
@@ -27,6 +27,7 @@ use crate::metrics::dimensions::{IntegrationStrength, Visibility};
 use crate::metrics::module::ModuleMetrics;
 use crate::metrics::project::ProjectMetrics;
 use crate::paths::{config_matching_path, normalized_path};
+use crate::test_code::{has_test_attribute, is_test_module, parse_source};
 use crate::volatility::Volatility;
 use crate::workspace::{WorkspaceError, WorkspaceInfo, resolve_crate_from_path};
 
@@ -55,30 +56,6 @@ fn convert_visibility(vis: &syn::Visibility) -> Visibility {
         }
         syn::Visibility::Inherited => Visibility::Private,
     }
-}
-
-/// Check if an item has the #[test] attribute
-fn has_test_attribute(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|attr| attr.path().is_ident("test"))
-}
-
-/// Check if an item has #[cfg(test)] attribute
-fn has_cfg_test_attribute(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        if attr.path().is_ident("cfg") {
-            // Try to parse the attribute content
-            if let Ok(meta) = attr.meta.require_list() {
-                let tokens = meta.tokens.to_string();
-                return tokens.contains("test");
-            }
-        }
-        false
-    })
-}
-
-/// Check if a module is a test module (named "tests" or has #[cfg(test)])
-fn is_test_module(item: &ItemMod) -> bool {
-    item.ident == "tests" || has_cfg_test_attribute(&item.attrs)
 }
 
 // ===== Public Analysis Model =====
@@ -317,8 +294,12 @@ impl CouplingAnalyzer {
 
     /// Analyze a Rust source file
     pub fn analyze_file(&mut self, content: &str) -> Result<(), AnalyzerError> {
-        let syntax: File =
-            syn::parse_file(content).map_err(|e| AnalyzerError::ParseError(e.to_string()))?;
+        self.analyze_source(content, false)
+    }
+
+    fn analyze_source(&mut self, content: &str, exclude_tests: bool) -> Result<(), AnalyzerError> {
+        let syntax = parse_source(content, exclude_tests)
+            .map_err(|e| AnalyzerError::ParseError(e.to_string()))?;
 
         self.visit_file(&syntax);
 
@@ -1135,12 +1116,13 @@ pub fn analyze_project_parallel_with_config(
     };
 
     // Parallel file analysis with optimized chunking
+    let exclude_tests = config.exclude_tests;
     let analyzed_results: Vec<_> = file_paths
         .par_chunks(chunk_size)
         .flat_map(|chunk| {
             chunk
                 .iter()
-                .filter_map(|file_path| match analyze_rust_file_full(file_path) {
+                .filter_map(|file_path| match analyze_file(file_path, exclude_tests) {
                     Ok(result) => {
                         // Use full module path instead of just file stem (Issue #14)
                         let module_path = file_path_to_module_path(file_path, path);
@@ -1449,7 +1431,7 @@ fn analyze_with_workspace(
             chunk
                 .iter()
                 .filter_map(|discovered| {
-                    match analyze_rust_file_full(&discovered.file_path) {
+                    match analyze_file(&discovered.file_path, config.exclude_tests) {
                         Ok(result) => {
                             // Use full module path instead of just file stem (Issue #14)
                             let module_path = discovered.module_name.clone().unwrap_or_else(|| {
@@ -1779,6 +1761,10 @@ pub fn analyze_rust_file(path: &Path) -> Result<(ModuleMetrics, Vec<Dependency>)
 
 /// Analyze a Rust file and return full results including visibility
 pub fn analyze_rust_file_full(path: &Path) -> Result<AnalyzedFileResult, AnalyzerError> {
+    analyze_file(path, false)
+}
+
+fn analyze_file(path: &Path, exclude_tests: bool) -> Result<AnalyzedFileResult, AnalyzerError> {
     let content = fs::read_to_string(path)?;
 
     let module_name = path
@@ -1788,7 +1774,7 @@ pub fn analyze_rust_file_full(path: &Path) -> Result<AnalyzedFileResult, Analyze
         .to_string();
 
     let mut analyzer = CouplingAnalyzer::new(module_name, path.to_path_buf());
-    analyzer.analyze_file(&content)?;
+    analyzer.analyze_source(&content, exclude_tests)?;
 
     Ok(AnalyzedFileResult {
         metrics: analyzer.metrics,
@@ -1803,6 +1789,7 @@ mod tests {
     use super::*;
     use crate::classification::extract_target_module;
     use crate::metrics::dimensions::Distance;
+    use crate::test_code::has_cfg_test_attribute;
 
     fn resolve_target_module_for_test(
         path: &str,

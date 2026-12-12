@@ -13,8 +13,8 @@ pub use crate::volatility::{TemporalCoupling, Volatility};
 pub use coupling::{CouplingLocation, CouplingMetrics};
 pub use dimensions::{Distance, IntegrationStrength, MetricsConfig, Subdomain, Visibility};
 pub use module::{
-    BalanceClassification, BalanceCounts, DimensionStats, DistanceCounts, FunctionDefinition,
-    ModuleMetrics, StrengthCounts, TypeDefinition, VolatilityCounts,
+    BalanceClassification, BalanceCounts, ChangeProfile, DimensionStats, DistanceCounts,
+    FunctionDefinition, ModuleMetrics, StrengthCounts, TypeDefinition, VolatilityCounts,
 };
 pub use project::{CircularDependencySummary, ProjectMetrics};
 #[cfg(test)]

@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- Filter recognized test-only items before collecting and deduplicating
+  dependencies with `--exclude-tests`. This preserves the location of the
+  first production reference in design comparisons.
+- Use the provider's effective volatility in summary statistics. Include
+  weak, nearby dependencies with Low or Medium volatility in Acceptable.
+  Numeric scores and CI gates keep their existing rules.
+- Show change propagation, coordination cost and maintenance effort in
+  design evidence and Web inspectors. Compare individual observations across
+  scenarios and surface additional build, test and release peers for changes.
+- JSON gains additive fields. Rust callers using exhaustive struct literals
+  should supply `profile` for `EdgeEvidence` and `BalanceValue`,
+  `lifecycle_peers` for `ChangeImpact`, and `observations`, `worsened_edges`
+  and `improved_edges` for `ScenarioResult`. The public `Pain` description
+  now uses the Web label “Global Complexity”.
+
 ## v0.4.1
 
 - Count distinct internal neighbours for fan-in and fan-out. Resolve provider

@@ -84,4 +84,10 @@ impl<'a> ModuleIndex<'a> {
         }
         self.resolve(&edge.target)
     }
+
+    pub fn effective_volatility(&self, edge: &CouplingMetrics) -> super::Volatility {
+        self.provider(edge)
+            .and_then(|provider| provider.subdomain)
+            .map_or(edge.volatility, |subdomain| subdomain.expected_volatility())
+    }
 }

@@ -20,6 +20,8 @@ The agent format has its own `format: "cargo-coupling/agent-review"` and `schema
 
 - `provenance` records source/context/config fingerprints, revision, dirty state, analyzer/scoring versions, and analysis settings. Compare these before reusing a report, and rerun after inputs change. Fingerprints identify observations; they are not signatures or proof of correctness.
 - `impact[].reachability` contains code paths. `contextual_reachability` separately contains paths using declared shared rules, including rule IDs and code-dependency evidence at each step. Git co-change and syntax similarity never become confirmed impact edges.
+- `impact[].lifecycle_peers` lists other modules sharing the origin's declared build, test or release units outside the reported paths. Check whether these modules need rebuilding, retesting or a coordinated rollout. The handoff includes up to 20 entries per origin and reports the rest in `omitted`.
+- `evidence[].profile` distinguishes likely propagation, cost if propagated and joint maintenance effort. The [design guide](design-analysis.md#how-could-a-provider-change-affect-this-consumer) explains the assumptions and numeric bounds.
 - `questions` identifies missing planning or verification information and points to the corresponding context field.
 - `alternatives[].status` is `hypothetical` or `requires-review`. Neither is approval. Known runtime, shared-rule, and release constraints remain visible even when a hypothetical numeric score improves.
 - `verification_status: "not-run"` distinguishes discovered tests and declared verification references from execution evidence. `omitted` reports truncation; use full design JSON to retrieve the remaining evidence.

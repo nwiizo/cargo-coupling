@@ -2,6 +2,11 @@
 
 use std::{fs, path::Path, process::Command};
 
+use cargo_coupling::{
+    BalanceClassification, CouplingMetrics, Distance, IntegrationStrength, ModuleMetrics,
+    ProjectMetrics, Subdomain, Volatility,
+};
+
 fn fixture() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     fs::write(
@@ -36,6 +41,213 @@ fn review(root: &Path, args: &[&str], threads: &str) -> Vec<u8> {
         String::from_utf8_lossy(&output.stderr)
     );
     output.stdout
+}
+
+#[test]
+fn excluded_tests_cannot_introduce_scenario_observations() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("consumer.rs"),
+        r#"#[cfg(test)] mod helpers { fn check() { crate::provider::value(); } }
+#[test] fn check() { crate::provider::value(); }
+mod tests { fn check() { crate::provider::value(); } }
+#[cfg(test)] use crate::provider::value;
+#[cfg(not(test))] pub fn read() { crate::provider::value(); }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join(".coupling-context.toml"),
+        r#"
+version = 1
+[[scenarios]]
+name = "provider"
+description = "Review the production reference"
+[[scenarios.changes]]
+source = "consumer"
+target = "provider"
+volatility = 1.0
+"#,
+    )
+    .unwrap();
+    let scenario = |args: &[&str]| {
+        let result: serde_json::Value =
+            serde_json::from_slice(&review(dir.path(), args, "1")).unwrap();
+        result["design"]["scenarios"][0]["observations"].clone()
+    };
+    let all = scenario(&["--design", "--json"]);
+    assert!(all.as_array().unwrap().iter().any(|row| row["line"] == 1));
+    let production = scenario(&["--design", "--json", "--exclude-tests"]);
+    let rows = production.as_array().unwrap();
+    assert!(!rows.is_empty());
+    assert!(rows.iter().all(|row| row["line"] == 5), "{rows:?}");
+}
+
+#[test]
+fn shared_lifecycle_surfaces_extra_work_without_extending_dependency_paths() {
+    let dir = fixture();
+    fs::write(dir.path().join("outside.rs"), "pub fn separate() {}\n").unwrap();
+    fs::write(
+        dir.path().join(".coupling-context.toml"),
+        r#"
+version = 1
+[[components]]
+name = "orders"
+modules = ["provider", "consumer"]
+build_unit = "backend"
+test_unit = "suite"
+release_unit = "shop"
+[[components]]
+name = "catalog"
+modules = ["unrelated"]
+build_unit = "backend"
+test_unit = "suite"
+release_unit = "shop"
+[[components]]
+name = "dashboard"
+modules = ["outside"]
+test_unit = "shop"
+"#,
+    )
+    .unwrap();
+    let args = ["--agent", "--focus", "provider"];
+    let report: serde_json::Value =
+        serde_json::from_slice(&review(dir.path(), &args, "1")).unwrap();
+    assert_eq!(report["focus"], serde_json::json!(["consumer", "provider"]));
+    let impact = &report["impact"][0];
+    assert_eq!(impact["reachability"]["paths"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        impact["contextual_reachability"]["paths"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        impact["lifecycle_peers"],
+        serde_json::json!([
+            {"kind": "build", "unit": "backend", "module": "unrelated"},
+            {"kind": "release", "unit": "shop", "module": "unrelated"},
+            {"kind": "test", "unit": "suite", "module": "unrelated"}
+        ])
+    );
+    assert_eq!(report["omitted"]["impact[0].lifecycle_peers"], 0);
+    let full: serde_json::Value = serde_json::from_slice(&review(
+        dir.path(),
+        &["--design", "--json", "--focus", "provider"],
+        "4",
+    ))
+    .unwrap();
+    assert_eq!(
+        impact["lifecycle_peers"],
+        full["design"]["impact"][0]["lifecycle_peers"]
+    );
+}
+
+#[test]
+fn stable_local_contract_is_acceptable_even_after_a_burst_of_churn() {
+    let mut metrics = ProjectMetrics::new();
+    let mut provider = ModuleMetrics::new("provider.rs".into(), "provider".into());
+    provider.subdomain = Some(Subdomain::Supporting);
+    metrics.add_module(provider);
+    metrics.add_coupling(CouplingMetrics::new(
+        "consumer".into(),
+        "provider".into(),
+        IntegrationStrength::Contract,
+        Distance::SameModule,
+        Volatility::High,
+    ));
+    let stats = metrics.calculate_dimension_stats();
+    assert_eq!(stats.volatility_counts.low, 1);
+    assert_eq!(stats.balance_counts.acceptable, 1);
+    assert_eq!(stats.problematic_count(), 0);
+    assert_eq!(metrics.couplings[0].volatility, Volatility::High);
+    assert_eq!(
+        BalanceClassification::classify(
+            IntegrationStrength::Contract,
+            Distance::SameModule,
+            Volatility::Low,
+        ),
+        BalanceClassification::Acceptable
+    );
+    let mut summary = vec![];
+    cargo_coupling::generate_summary(&metrics, &mut summary).unwrap();
+    let text = String::from_utf8(summary).unwrap();
+    assert!(text.contains("Acceptable"));
+    assert!(!text.contains("Local Complexity"));
+}
+
+#[test]
+fn scenario_shows_which_dependencies_worsen_and_which_improve() {
+    let dir = fixture();
+    fs::write(
+        dir.path().join("unrelated.rs"),
+        "pub fn other() -> u32 { crate::consumer::read() }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join(".coupling-context.toml"),
+        r#"
+version = 1
+[[scenarios]]
+name = "transfer"
+description = "Move the volatile responsibility to a distant provider"
+[[scenarios.changes]]
+source = "consumer"
+target = "provider"
+strength = 1.0
+distance = 1.0
+volatility = 0.0
+[[scenarios.changes]]
+source = "consumer"
+target = "provider"
+volatility = 1.0
+[[scenarios.changes]]
+source = "unrelated"
+target = "consumer"
+volatility = 0.0
+"#,
+    )
+    .unwrap();
+    let args = ["--design", "--json"];
+    let result = review(dir.path(), &args, "1");
+    let report: serde_json::Value = serde_json::from_slice(&result).unwrap();
+    let design = &report["design"];
+    let scenario = &design["scenarios"][0];
+    assert!(scenario["affected_edges"].as_u64().unwrap() >= 2);
+    let observations = scenario["observations"]
+        .as_array()
+        .expect("individual comparisons");
+    assert_eq!(observations.len() as u64, scenario["affected_edges"]);
+    let worst = &observations[0];
+    assert_eq!(worst["source"], "consumer");
+    assert_eq!(worst["target"], "provider");
+    assert_eq!(worst["line"], 1);
+    assert_eq!(worst["current"]["balance"], 1.0);
+    assert_eq!(worst["current"]["volatility"], 0.0);
+    assert_eq!(worst["hypothetical"]["balance"], 0.0);
+    assert_eq!(
+        worst["hypothetical"]["profile"]["classification"],
+        "global-complexity"
+    );
+    assert_eq!(
+        worst["hypothetical"]["profile"]["high_maintenance_effort"],
+        true
+    );
+    assert!(observations.iter().any(|row| row["source"] == "unrelated"
+        && row["current"]["balance"].as_f64().unwrap() < 1.0
+        && row["hypothetical"]["balance"] == 1.0));
+    let agent: serde_json::Value =
+        serde_json::from_slice(&review(dir.path(), &["--agent"], "4")).unwrap();
+    let edge = agent["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["source"] == "consumer" && row["target"] == "provider")
+        .unwrap();
+    assert_eq!(edge["profile"]["unstable"], false);
+    assert_eq!(edge["volatility"], 0.0);
+    assert_eq!(edge["profile"], worst["current"]["profile"]);
+    let text = String::from_utf8(review(dir.path(), &["--design", "--jp"], "1")).unwrap();
+    assert!(text.contains("悪化"));
+    assert!(text.contains("改善"));
 }
 
 #[test]

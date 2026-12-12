@@ -12,6 +12,7 @@ use super::{
     structure,
 };
 use crate::balance::score::normalized_balance as balance;
+use crate::metrics::module::ChangeProfile;
 use crate::{CompiledConfig, IssueThresholds, ProjectMetrics};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -106,7 +107,7 @@ pub fn assess(
     ));
     if !request.git_used {
         coverage
-            .push("Git volatility was not analyzed; observed change counts are unknown.".into());
+            .push("Git volatility was not analyzed. Observed change counts are unknown. Without a configured volatility or subdomain, Low is a fallback assumption.".into());
     }
     if config.exclude_tests {
         coverage.push("Test code was excluded; test candidates are incomplete.".into());
@@ -215,6 +216,7 @@ pub fn assess(
     let owners = organization::ownership(metrics, &graph, &context, &root, &mut coverage);
     let coordination = organization::coordination(&graph, &owners);
     let lifecycle = organization::lifecycle(&graph, &context);
+    organization::add_lifecycle_peers(&mut impact, &lifecycle, &focus, &graph);
     let runtime = organization::runtime(&graph, &context);
     let mut priorities = priorities(&graph, &context, &current_report.issues, &exposures);
     if focused {
@@ -361,7 +363,7 @@ fn edge_evidence(metrics: &ProjectMetrics, graph: &DependencyGraph) -> Vec<EdgeE
         let source = graph.resolve(&edge.source).unwrap_or_else(|| edge.source.clone());
         let external = edge.distance == crate::Distance::DifferentCrate;
         let target = if external { edge.target.clone() } else { graph.resolve(&edge.target).unwrap_or_else(|| edge.target.clone()) };
-        let volatility = modules.provider(edge).and_then(|module| module.subdomain).map(|subdomain| subdomain.expected_volatility().value()).unwrap_or_else(|| edge.volatility.value());
+        let volatility = modules.effective_volatility(edge).value();
         let strength = edge.strength_value();
         let distance = edge.distance_value();
         let reason = match edge.observed_usage.as_deref() {
@@ -379,7 +381,15 @@ fn edge_evidence(metrics: &ProjectMetrics, graph: &DependencyGraph) -> Vec<EdgeE
         } else {
             EndpointKind::Unresolved
         };
-        EdgeEvidence { source, target, source_kind, target_kind, observed_usage: edge.observed_usage.clone(), inferred_strength: format!("{:?}",edge.strength), origin: "inferred-from-syntax".into(), reason: reason.into(), file_path: edge.location.file_path.as_ref().map(|path| path.display().to_string()), line: edge.location.line, strength, distance, volatility, balance: balance(strength,distance,volatility), unknowns: vec!["Business invariants and runtime constraints require additional evidence.".into()] }
+        EdgeEvidence {
+            source, target, source_kind, target_kind, observed_usage: edge.observed_usage.clone(),
+            inferred_strength: format!("{:?}",edge.strength), origin: "inferred-from-syntax".into(),
+            reason: reason.into(), file_path: edge.location.file_path.as_ref().map(|path| path.display().to_string()),
+            line: edge.location.line, strength, distance, volatility,
+            balance: balance(strength, distance, volatility),
+            profile: ChangeProfile::from_values(strength, distance, volatility),
+            unknowns: vec!["Business invariants and runtime constraints require additional evidence.".into()],
+        }
     }).collect();
     edges.sort_by(|a, b| {
         (&a.source, &a.target, a.line, &a.observed_usage).cmp(&(

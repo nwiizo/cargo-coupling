@@ -14,7 +14,7 @@ use crate::balance::severity::Severity;
 use crate::manifest::AnalysisManifest;
 use crate::metrics::coupling::CouplingMetrics;
 use crate::metrics::dimensions::{Distance, IntegrationStrength};
-use crate::metrics::module::BalanceClassification;
+use crate::metrics::module::ChangeProfile;
 use crate::metrics::project::ProjectMetrics;
 use crate::volatility::Volatility;
 
@@ -203,6 +203,7 @@ pub struct BalanceValue {
     pub classification: String,
     /// Japanese description
     pub classification_ja: String,
+    pub profile: ChangeProfile,
 }
 
 /// Connascence information
@@ -953,17 +954,9 @@ fn coupling_to_dimensions(coupling: &CouplingMetrics, score: &BalanceScore) -> D
         BalanceInterpretation::Critical => "Critical",
     };
 
-    // Calculate Khononov's BalanceClassification
-    let classification =
-        BalanceClassification::classify(coupling.strength, coupling.distance, coupling.volatility);
-    let classification_en = match classification {
-        BalanceClassification::Pain => "Global Complexity",
-        _ => classification.description_en(),
-    };
-    let classification_ja = match classification {
-        BalanceClassification::Pain => "グローバル複雑性 (強+遠+変動)",
-        _ => classification.description_ja(),
-    };
+    let profile =
+        ChangeProfile::classify(coupling.strength, coupling.distance, coupling.volatility);
+    let classification = profile.classification;
 
     Dimensions {
         strength: DimensionValue {
@@ -982,8 +975,9 @@ fn coupling_to_dimensions(coupling: &CouplingMetrics, score: &BalanceScore) -> D
             value: score.score,
             label: balance_label.to_string(),
             interpretation: format!("{:?}", score.interpretation),
-            classification: classification_en.to_string(),
-            classification_ja: classification_ja.to_string(),
+            classification: classification.description_en().into(),
+            classification_ja: classification.description_ja().into(),
+            profile,
         },
         connascence: None, // TODO: Add connascence tracking per coupling
     }
@@ -1182,6 +1176,36 @@ mod tests {
         assert_eq!(
             graph.edges[0].dimensions.volatility.value,
             crate::Subdomain::Generic.expected_volatility().value()
+        );
+        assert_eq!(
+            metrics
+                .calculate_dimension_stats()
+                .balance_counts
+                .acceptable,
+            1
+        );
+        metrics.couplings[0].strength = IntegrationStrength::Contract;
+        metrics.couplings[0].distance = Distance::SameModule;
+        let graph = project_to_graph(&metrics, &IssueThresholds::default());
+        assert_eq!(
+            graph.edges[0].dimensions.balance.classification,
+            "Acceptable"
+        );
+        assert!(!graph.edges[0].dimensions.balance.profile.unstable);
+        assert_eq!(metrics.calculate_dimension_stats().problematic_count(), 0);
+        metrics.modules.get_mut("provider").unwrap().subdomain = Some(crate::Subdomain::Core);
+        metrics.couplings[0].volatility = Volatility::Low;
+        let graph = project_to_graph(&metrics, &IssueThresholds::default());
+        assert_eq!(
+            graph.edges[0].dimensions.balance.classification,
+            "Local Complexity"
+        );
+        assert_eq!(
+            metrics
+                .calculate_dimension_stats()
+                .balance_counts
+                .local_complexity,
+            1
         );
     }
 

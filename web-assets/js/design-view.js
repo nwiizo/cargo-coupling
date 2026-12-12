@@ -1,6 +1,7 @@
 // Design decisions use the same evidence as --design --json. Untrusted names,
 // declarations and Rust snippets are always rendered as text, never HTML.
 import { CONFIG, state } from './state.js';
+import { changeProfileRows, t } from './i18n.js';
 
 const labels = {
     title: ['Plan a change', '変更を計画する'],
@@ -21,6 +22,10 @@ const labels = {
     truncated: ['Depth limit reached; further paths are not shown.', '指定した深さまで表示しています。さらに先にも影響先があります。'],
     more: ['Show more', 'さらに表示'], unknown: ['Unknown', '未確認'], estimate: ['Hypothetical, under the stated assumptions', '記載した前提に基づく試算'],
     before: ['Current balance', '現在のバランス'], after: ['Hypothetical balance', '変更後の試算'],
+    observations: ['Observations by largest drop in balance', 'バランスの悪化幅が大きい順に表示'],
+    lower: ['Lower balance', '悪化した件数'], higher: ['Higher balance', '改善した件数'],
+    peers: ['Shared units outside the reported paths', '影響経路の外で同じ作業単位を共有するモジュール'],
+    build: ['Build', 'ビルド'], test: ['Test', 'テスト'], release: ['Release', 'リリース'],
     new: ['New issues', '新しい問題'], worsened: ['Worsened issues', '悪化した問題'], resolved: ['Resolved issues', '解消した問題'],
     download: ['Download analysis JSON', '解析結果をJSONで保存'], close: ['Close source', 'ソースを閉じる'],
     baseline: ['Baseline changes', '比較元からの変化'],
@@ -102,6 +107,36 @@ function score(card, before, after) {
 }
 function sourceButton(card, item) {
     if (item.file_path) card.append(button(`${tr('source')} · ${item.file_path.split('/').pop()}:${item.line || 1}`, () => showSource(item)));
+}
+
+function scenarioObservations(card, observations) {
+    if (!observations?.length) return;
+    const details = el('details');
+    details.append(el('summary', `${tr('observations')} (${observations.length})`));
+    const classification = profile => t(profile.classification.replaceAll('-', '_'));
+    let shown = 0;
+    const more = button(tr('more'), appendBatch);
+    function appendBatch() {
+        more.remove();
+        for (const row of observations.slice(shown, shown + 10)) {
+            const { current, hypothetical } = row;
+            const item = el('section');
+            item.append(el('h4', `${row.source} → ${row.target}`));
+            facts(item, [
+                ['Observed usage', row.observed_usage],
+                ['Balance', `${current.balance.toFixed(3)} → ${hypothetical.balance.toFixed(3)}`],
+                [t('classification'), `${classification(current.profile)} → ${classification(hypothetical.profile)}`],
+                ...['strength', 'distance', 'volatility'].map(key => [t(key), `${current[key]} → ${hypothetical[key]}`]),
+                ...changeProfileRows(current.profile, hypothetical.profile),
+            ]);
+            sourceButton(item, row);
+            details.append(item);
+            shown++;
+        }
+        if (shown < observations.length) details.append(more);
+    }
+    details.addEventListener('toggle', () => { if (details.open && !shown) appendBatch(); });
+    card.append(details);
 }
 
 export function setupDesignView(focus) { onFocus = focus; }
@@ -261,6 +296,10 @@ function renderCard(section, row) {
         }
         if (!row.reachability?.paths?.length && !row.contextual_reachability?.paths?.length) card.append(el('p', `${tr('affected')}: 0`));
         if (row.reachability?.truncated || row.contextual_reachability?.truncated) card.append(el('p', tr('truncated'), 'design-warning'));
+        if (row.lifecycle_peers?.length) {
+            card.append(el('h4', tr('peers')));
+            facts(card, row.lifecycle_peers.map(peer => [`${tr(peer.kind)} / ${peer.unit}`, peer.module]));
+        }
         if (row.tests?.length) {
             const details = el('details'); details.append(el('summary', `${tr('tests')} (${row.tests.length})`));
             for (const test of row.tests) { details.append(el('p', `${test.item.name} · ${test.reason}`)); sourceButton(details, test.item); }
@@ -288,9 +327,11 @@ function renderCard(section, row) {
     case 'questions':
         notes(card, [row.question, row.reason, row.context_section]); card.append(pathView(row.modules)); break;
     case 'scenarios':
-        notes(card, [row.description]); facts(card, [['Affected edges', row.affected_edges]]);
+        notes(card, [row.description]); facts(card, [['Affected edges', row.affected_edges],
+            [tr('lower'), row.worsened_edges], [tr('higher'), row.improved_edges]]);
         if (row.affected_edges) score(card, row.current_balance, row.hypothetical_balance);
         else card.append(el('p', tr('unknown')));
+        scenarioObservations(card, row.observations);
         notes(card, row.assumptions); break;
     case 'external_interfaces':
         facts(card, [['Direct consumers', row.direct_modules], ['Replacement boundaries', row.replacement_boundaries]]);
@@ -306,7 +347,8 @@ function renderCard(section, row) {
     case 'decisions':
         facts(card, [['Status', row.status], ['Modules', row.modules], ['Reason', row.reason]]); notes(card, row.triggered); notes(card, row.pending_checks); notes(card, row.evidence); notes(card, row.rejected_options); break;
     case 'edges':
-        facts(card, [['Observed usage', row.observed_usage], ['Inferred strength', row.inferred_strength], ['Origin', row.origin], ['Balance', row.balance.toFixed(2)]]);
+        facts(card, [['Observed usage', row.observed_usage], ['Inferred strength', row.inferred_strength], ['Origin', row.origin], ['Balance', row.balance.toFixed(2)],
+            [t('classification'), row.profile && t(row.profile.classification.replaceAll('-', '_'))], ...changeProfileRows(row.profile)]);
         notes(card, [row.reason, ...row.unknowns]); sourceButton(card, row); break;
     }
     return card;

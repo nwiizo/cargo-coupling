@@ -1,6 +1,7 @@
 //! Source-level evidence. Syntax is observed; business meaning remains inferred.
 
 use crate::ProjectMetrics;
+use crate::test_code::{has_cfg_test_attribute, has_test_attribute, is_test_module, parse_source};
 use quote::ToTokens;
 use serde::Serialize;
 use std::{
@@ -109,13 +110,12 @@ impl SourceInventory {
     }
 
     fn scan(&mut self, source: &str, path: &Path, module: &str, exclude_tests: bool) {
-        match syn::parse_file(source) {
+        match parse_source(source, exclude_tests) {
             Ok(file) => scan_items(
                 &file.items,
                 module,
                 path,
-                false,
-                exclude_tests,
+                has_cfg_test_attribute(&file.attrs),
                 &mut self.items,
             ),
             Err(error) => self.notes.push(format!("{}: {error}", path.display())),
@@ -182,32 +182,14 @@ pub fn type_mentions(ty: &str, name: &str) -> bool {
         .any(|part| part == name)
 }
 
-fn test_attributes(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        attr.path()
-            .segments
-            .last()
-            .is_some_and(|segment| segment.ident == "test")
-            || attr.path().is_ident("cfg")
-                && attr
-                    .parse_args::<syn::Path>()
-                    .is_ok_and(|path| path.is_ident("test"))
-    })
-}
-
 fn function_test_kind(attrs: &[syn::Attribute], inherited_test: bool) -> TestKind {
-    if attrs.iter().any(|attr| {
-        attr.path()
-            .segments
-            .last()
-            .is_some_and(|s| s.ident == "test")
-    }) {
+    if has_test_attribute(attrs) {
         if attrs.iter().any(|attr| attr.path().is_ident("ignore")) {
             TestKind::Ignored
         } else {
             TestKind::Test
         }
-    } else if inherited_test || test_attributes(attrs) {
+    } else if inherited_test || has_cfg_test_attribute(attrs) {
         TestKind::Helper
     } else {
         TestKind::None
@@ -219,46 +201,35 @@ fn scan_items(
     module: &str,
     path: &Path,
     inherited_test: bool,
-    exclude_tests: bool,
     output: &mut Vec<SourceItem>,
 ) {
     let start = output.len();
     for item in items {
         match item {
             syn::Item::Mod(value) => {
-                let is_test =
-                    inherited_test || value.ident == "tests" || test_attributes(&value.attrs);
-                if !(exclude_tests && is_test)
-                    && let Some((_, children)) = &value.content
-                {
+                if let Some((_, children)) = &value.content {
                     scan_items(
                         children,
                         &format!("{module}::{}", value.ident),
                         path,
-                        is_test,
-                        exclude_tests,
+                        inherited_test || is_test_module(value),
                         output,
                     );
                 }
             }
             syn::Item::Fn(value) => {
-                let test_kind = function_test_kind(&value.attrs, inherited_test);
-                if !(exclude_tests && test_kind != TestKind::None) {
-                    output.push(function(
-                        &value.sig,
-                        Some(&value.block),
-                        &value.vis,
-                        module,
-                        path,
-                        test_kind,
-                        None,
-                    ));
-                }
+                output.push(function(
+                    &value.sig,
+                    Some(&value.block),
+                    &value.vis,
+                    module,
+                    path,
+                    function_test_kind(&value.attrs, inherited_test),
+                    None,
+                ));
             }
             syn::Item::Impl(value) => {
-                if exclude_tests && (inherited_test || test_attributes(&value.attrs)) {
-                    continue;
-                }
+                let is_test = inherited_test || has_cfg_test_attribute(&value.attrs);
                 let parent = value.self_ty.to_token_stream().to_string();
                 for child in &value.items {
                     if let syn::ImplItem::Fn(method) = child {
@@ -268,20 +239,14 @@ fn scan_items(
                             &method.vis,
                             module,
                             path,
-                            if inherited_test {
-                                TestKind::Helper
-                            } else {
-                                TestKind::None
-                            },
+                            function_test_kind(&method.attrs, is_test),
                             Some(&parent),
                         ));
                     }
                 }
             }
             syn::Item::Trait(value) => {
-                if exclude_tests && (inherited_test || test_attributes(&value.attrs)) {
-                    continue;
-                }
+                let is_test = inherited_test || has_cfg_test_attribute(&value.attrs);
                 for child in &value.items {
                     if let syn::TraitItem::Fn(method) = child {
                         output.push(function(
@@ -290,20 +255,14 @@ fn scan_items(
                             &value.vis,
                             module,
                             path,
-                            if inherited_test {
-                                TestKind::Helper
-                            } else {
-                                TestKind::None
-                            },
+                            function_test_kind(&method.attrs, is_test),
                             Some(&value.ident.to_string()),
                         ));
                     }
                 }
             }
             syn::Item::Struct(value) => {
-                if exclude_tests && (inherited_test || test_attributes(&value.attrs)) {
-                    continue;
-                }
+                let is_test = inherited_test || has_cfg_test_attribute(&value.attrs);
                 let fields: Vec<_> = value
                     .fields
                     .iter()
@@ -328,8 +287,8 @@ fn scan_items(
                     line: value.span().start().line,
                     end_line: value.span().end().line,
                     public: matches!(value.vis, syn::Visibility::Public(_)),
-                    is_test: inherited_test,
-                    test_kind: if inherited_test {
+                    is_test,
+                    test_kind: if is_test {
                         TestKind::Helper
                     } else {
                         TestKind::None
@@ -529,6 +488,28 @@ impl<'ast> Visit<'ast> for Calls {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn production_inventory_ignores_test_only_imports_and_methods() {
+        let inventory = SourceInventory::from_source(
+            r#"
+            mod client {
+                #[cfg(test)] use fixture::TestClient as Client;
+                #[tokio::test] async fn connects() {}
+                impl Service {
+                    #[cfg(test)] fn mock() {}
+                    pub fn client() -> Client { create() }
+                }
+            }
+            "#,
+            Path::new("src/lib.rs"),
+            "lib",
+            true,
+        );
+        assert_eq!(inventory.items.len(), 1);
+        assert_eq!(inventory.items[0].name, "Service::client");
+        assert_eq!(inventory.items[0].signature_types, ["Client"]);
+    }
+
     #[test]
     fn resolves_signature_imports_and_keeps_computation_out_of_forwarding() {
         let inventory = SourceInventory::from_source(

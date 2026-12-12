@@ -42,18 +42,61 @@ pub struct FunctionDefinition {
 }
 
 /// Khononov's balance classification for couplings
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum BalanceClassification {
     /// High strength + Low distance = High cohesion (ideal)
     HighCohesion,
     /// Low strength + High distance = Loose coupling (ideal)
     LooseCoupling,
-    /// High strength + High distance + Low volatility = Acceptable
+    /// Volatility is below High and compensates for global or local complexity.
     Acceptable,
-    /// High strength + High distance + High volatility = Pain (needs refactoring)
+    /// High strength + High distance + High volatility.
+    #[serde(rename = "global-complexity")]
     Pain,
-    /// Low strength + Low distance = Local complexity (review needed)
+    /// Low strength + Low distance + High volatility.
     LocalComplexity,
+}
+
+/// Chapter 10's binary model. Propagation and the cost of a propagated
+/// change are independent. Neither is a probability or an effort estimate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct ChangeProfile {
+    pub classification: BalanceClassification,
+    pub unstable: bool,
+    pub high_change_cost: bool,
+    pub high_maintenance_effort: bool,
+}
+
+impl ChangeProfile {
+    /// Assess a dependency using the volatility of its provider.
+    pub fn classify(
+        strength: IntegrationStrength,
+        distance: Distance,
+        volatility: Volatility,
+    ) -> Self {
+        Self::from_values(strength.value(), distance.value(), volatility.value())
+    }
+
+    pub(crate) fn from_values(strength: f64, distance: f64, volatility: f64) -> Self {
+        let strong = strength >= IntegrationStrength::Model.value();
+        let far = distance >= Distance::DifferentModule.value();
+        // Scenarios also accept values between the discrete volatility levels.
+        let volatile = volatility >= (Volatility::Medium.value() + Volatility::High.value()) / 2.0;
+        let classification = match (strong, far, volatile) {
+            (true, false, _) => BalanceClassification::HighCohesion,
+            (false, true, _) => BalanceClassification::LooseCoupling,
+            (_, _, false) => BalanceClassification::Acceptable,
+            (true, true, true) => BalanceClassification::Pain,
+            (false, false, true) => BalanceClassification::LocalComplexity,
+        };
+        Self {
+            classification,
+            unstable: strong && volatile,
+            high_change_cost: far && volatile,
+            high_maintenance_effort: strong && far && volatile,
+        }
+    }
 }
 
 impl BalanceClassification {
@@ -63,17 +106,7 @@ impl BalanceClassification {
         distance: Distance,
         volatility: Volatility,
     ) -> Self {
-        let is_strong = strength.value() >= 0.5;
-        let is_far = distance.value() >= 0.5;
-        let is_volatile = volatility == Volatility::High;
-
-        match (is_strong, is_far, is_volatile) {
-            (true, false, _) => BalanceClassification::HighCohesion,
-            (false, true, _) => BalanceClassification::LooseCoupling,
-            (false, false, _) => BalanceClassification::LocalComplexity,
-            (true, true, false) => BalanceClassification::Acceptable,
-            (true, true, true) => BalanceClassification::Pain,
-        }
+        ChangeProfile::classify(strength, distance, volatility).classification
     }
 
     /// Get Japanese description
@@ -81,9 +114,9 @@ impl BalanceClassification {
         match self {
             BalanceClassification::HighCohesion => "高凝集 (強+近)",
             BalanceClassification::LooseCoupling => "疎結合 (弱+遠)",
-            BalanceClassification::Acceptable => "許容可能 (強+遠+安定)",
-            BalanceClassification::Pain => "要改善 (強+遠+変動)",
-            BalanceClassification::LocalComplexity => "局所複雑性 (弱+近)",
+            BalanceClassification::Acceptable => "許容可能 (変動性が低〜中)",
+            BalanceClassification::Pain => "グローバル複雑性 (強+遠+変動)",
+            BalanceClassification::LocalComplexity => "局所複雑性 (弱+近+変動)",
         }
     }
 
@@ -93,7 +126,7 @@ impl BalanceClassification {
             BalanceClassification::HighCohesion => "High Cohesion",
             BalanceClassification::LooseCoupling => "Loose Coupling",
             BalanceClassification::Acceptable => "Acceptable",
-            BalanceClassification::Pain => "Needs Refactoring",
+            BalanceClassification::Pain => "Global Complexity",
             BalanceClassification::LocalComplexity => "Local Complexity",
         }
     }
@@ -235,11 +268,11 @@ pub struct BalanceCounts {
     pub high_cohesion: usize,
     /// Weak and distant couplings.
     pub loose_coupling: usize,
-    /// Strong and distant couplings neutralized by low volatility.
+    /// Global or local complexity compensated by lower volatility.
     pub acceptable: usize,
     /// Strong, distant, and volatile couplings.
     pub pain: usize,
-    /// Weak couplings kept unnecessarily close.
+    /// Weak, close couplings to volatile providers.
     pub local_complexity: usize,
 }
 
@@ -469,4 +502,33 @@ impl ModuleMetrics {
     }
 }
 
-// ===== Project Aggregates =====
+#[cfg(test)]
+mod tests {
+    use super::{BalanceClassification::*, ChangeProfile};
+
+    #[test]
+    fn change_profiles_separate_propagation_cost_and_local_complexity() {
+        for (strength, distance, volatility, expected, unstable, costly, effort) in [
+            (0.0, 0.0, 0.0, Acceptable, false, false, false),
+            (0.0, 0.0, 1.0, LocalComplexity, false, false, false),
+            (0.0, 1.0, 0.0, LooseCoupling, false, false, false),
+            (0.0, 1.0, 1.0, LooseCoupling, false, true, false),
+            (1.0, 0.0, 0.0, HighCohesion, false, false, false),
+            (1.0, 0.0, 1.0, HighCohesion, true, false, false),
+            (1.0, 1.0, 0.0, Acceptable, false, false, false),
+            (1.0, 1.0, 1.0, Pain, true, true, true),
+            (0.5, 0.5, 0.75, Pain, true, true, true),
+            (0.5, 0.5, 0.749, Acceptable, false, false, false),
+            (0.25, 0.25, 0.5, Acceptable, false, false, false),
+        ] {
+            let profile = ChangeProfile::from_values(strength, distance, volatility);
+            assert_eq!(
+                profile.classification, expected,
+                "{strength}/{distance}/{volatility}"
+            );
+            assert_eq!(profile.unstable, unstable);
+            assert_eq!(profile.high_change_cost, costly);
+            assert_eq!(profile.high_maintenance_effort, effort);
+        }
+    }
+}

@@ -186,14 +186,14 @@ pub fn generate_summary_with_options<W: Write>(
             if jp {
                 writeln!(
                     writer,
-                    "  🤔 許容可能 (強い結合 + 遠い距離 + 安定): {} ({:.0}%)",
+                    "  🤔 許容可能 (強く遠い、または弱く近い結合で変動性が低〜中): {} ({:.0}%)",
                     bc.acceptable,
                     bc.acceptable as f64 / total as f64 * 100.0
                 )?;
             } else {
                 writeln!(
                     writer,
-                    "  🤔 Acceptable (strong+far+stable): {} ({:.0}%)",
+                    "  🤔 Acceptable (strong+far or weak+close, low/medium volatility): {} ({:.0}%)",
                     bc.acceptable,
                     bc.acceptable as f64 / total as f64 * 100.0
                 )?;
@@ -220,14 +220,14 @@ pub fn generate_summary_with_options<W: Write>(
             if jp {
                 writeln!(
                     writer,
-                    "  🔍 局所的複雑性 (弱い結合 + 近い距離): {} ({:.0}%)",
+                    "  🔍 局所的複雑性 (弱い結合 + 近い距離 + 頻繁に変更): {} ({:.0}%)",
                     bc.local_complexity,
                     bc.local_complexity as f64 / total as f64 * 100.0
                 )?;
             } else {
                 writeln!(
                     writer,
-                    "  🔍 Local Complexity (weak+close): {} ({:.0}%)",
+                    "  🔍 Local Complexity (weak+close+volatile): {} ({:.0}%)",
                     bc.local_complexity,
                     bc.local_complexity as f64 / total as f64 * 100.0
                 )?;
@@ -375,10 +375,17 @@ pub fn generate_summary_with_options<W: Write>(
         writeln!(writer, "設計判断ガイド (Khononov):")?;
         writeln!(writer, "  ✅ 強い結合 + 近い距離 → 高凝集 (理想的)")?;
         writeln!(writer, "  ✅ 弱い結合 + 遠い距離 → 疎結合 (理想的)")?;
-        writeln!(writer, "  🤔 強い結合 + 遠い距離 + 安定 → 許容可能")?;
         writeln!(
             writer,
-            "  ❌ 強い結合 + 遠い距離 + 頻繁に変更 → 要リファクタリング"
+            "  🤔 強く遠い、または弱く近い結合 + 変動性が低〜中 → 許容可能"
+        )?;
+        writeln!(
+            writer,
+            "  🔍 弱い結合 + 近い距離 + 頻繁に変更 → 責務を分ける余地を確認"
+        )?;
+        writeln!(
+            writer,
+            "  ❌ 強い結合 + 遠い距離 + 頻繁に変更 → 変更の波及範囲を確認"
         )?;
     }
 
@@ -1462,20 +1469,20 @@ fn write_best_practices<W: Write>(writer: &mut W) -> io::Result<()> {
     )?;
     writeln!(writer)?;
 
-    writeln!(writer, "### Problematic Patterns ❌\n")?;
-    writeln!(writer, "| Pattern | Problem | Solution |")?;
+    writeln!(writer, "### Patterns to review\n")?;
+    writeln!(writer, "| Pattern | Effect | Review question |")?;
     writeln!(writer, "|---------|---------|----------|")?;
     writeln!(
         writer,
-        "| Strong + Far | Global complexity | Introduce adapter or move closer |"
+        "| Strong + far + volatile | Global complexity | Can a narrower contract or a closer boundary contain changes? |"
     )?;
     writeln!(
         writer,
-        "| Strong + Volatile | Cascading changes | Add stable interface |"
+        "| Weak + close + volatile | Local complexity | Can unrelated responsibilities evolve separately? |"
     )?;
     writeln!(
         writer,
-        "| Intrusive + Cross-boundary | Encapsulation violation | Extract trait API |"
+        "| Strong + far or weak + close, low/medium volatility | Less pressure to change | What would make the provider more volatile? |"
     )?;
     writeln!(writer)?;
 

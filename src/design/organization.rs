@@ -3,7 +3,7 @@
 use super::{
     context::{Component, DesignContext, RelationshipKind},
     graph::DependencyGraph,
-    model::{Coordination, LifecycleGroup, RuntimeRelation},
+    model::{ChangeImpact, Coordination, LifecycleGroup, LifecyclePeer, RuntimeRelation},
 };
 use crate::ProjectMetrics;
 use std::{
@@ -223,6 +223,32 @@ pub(super) fn lifecycle(graph: &DependencyGraph, context: &DesignContext) -> Vec
             }
         })
         .collect()
+}
+
+/// Only the origin's declared units are relevant. A peer does not become
+/// another change origin or introduce paths to its consumers.
+pub(super) fn add_lifecycle_peers(
+    impacts: &mut [ChangeImpact],
+    groups: &[LifecycleGroup],
+    focus: &BTreeSet<String>,
+    graph: &DependencyGraph,
+) {
+    for impact in impacts {
+        for group in groups {
+            if group.modules.binary_search(&impact.origin).is_err() {
+                continue;
+            }
+            for module in &group.modules {
+                if !focus.contains(module) && !graph.unresolved.contains(module) {
+                    impact.lifecycle_peers.push(LifecyclePeer {
+                        kind: group.kind.clone(),
+                        unit: group.unit.clone(),
+                        module: module.clone(),
+                    });
+                }
+            }
+        }
+    }
 }
 
 pub(super) fn runtime(graph: &DependencyGraph, context: &DesignContext) -> Vec<RuntimeRelation> {

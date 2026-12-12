@@ -10,7 +10,7 @@ cargo coupling --agent --focus analyzer ./src
 cargo coupling --design --json . > design-report.json
 cargo coupling --changed-since main --impact-depth 4 .
 cargo coupling --impact analyzer --impact-depth 3 --json .
-cargo coupling --web --context ./design-context.toml --no-open .
+cargo coupling --web --context docs/examples/design-context.toml --no-open ./src
 ```
 
 `--changed-since`, `--focus`, and `--context` select design output even without `--design`.
@@ -132,17 +132,76 @@ remain versioned in Git; the Web UI reads them and does not edit the TOML file.
 ## Compare scores and priorities
 
 Balance uses `max(abs(strength - distance), 1 - volatility)` for normalized
-dimensions. Stability and proximity compensate for coupling. The methodology
-identifier is `khononov-compensation-v3`; old multiplicative scores cannot be
-compared directly. The balance formula is unchanged from v2; grades no longer
-infer over-engineering from sparse findings.
+dimensions. The numeric methodology remains `khononov-compensation-v4`.
+The summary uses the same provider volatility as the score and Web graph.
+
+### How could a provider change affect this consumer?
+
+In `design.edges[].profile` and the Web edge inspector, read the three
+qualitative signals together. They implement chapter 10's binary comparisons
+on the tool's existing scale. Strong means strength ≥ 0.50, far means distance
+≥ 0.50, and high volatility starts at 0.75, halfway between Medium and High
+for continuous scenario inputs.
+
+| Field | When true | What to investigate |
+| --- | --- | --- |
+| `unstable` | Strong integration with a volatile provider | Which upstream decisions must the consumer track? |
+| `high_change_cost` | Distant, volatile provider | If a change crosses the boundary, who must coordinate? |
+| `high_maintenance_effort` | Both of the above | Would moving the shared responsibility or narrowing its contract contain the work? |
+
+The `classification` field also captures local complexity. For example, a weak
+nearby dependency on volatile code can increase local cognitive load even when
+all three flags are false. A nearby, strong integration can be cohesive even
+when `unstable` is true. A Low or Medium provider makes both weak/close and
+strong/far observations acceptable in this qualitative view. These labels do
+not estimate person-days, set issue severity or change the numeric score.
+Check the manifest for missing history. Unconfigured observations default to
+Low when no history is available.
+
+### Which relationships change in a scenario?
 
 Alternatives use the least balanced observation for each directed module pair.
-Scenarios average matched observations, not all project dependencies; later
-matching declarations override earlier values for each supplied dimension.
-No matching observation produces `null` scores, not a zero score. Each option
-includes assumptions and tradeoffs; adding a trait does not itself establish
-encapsulation or prove that a business rule is shared.
+Scenarios average only matched observations. Later matching declarations
+override earlier values for each supplied dimension. An unmatched scenario
+returns `null` scores and an empty `observations` list. Each option includes
+assumptions and tradeoffs. A trait alone cannot establish encapsulation.
+
+Run the [sample context](examples/design-context.toml) from the root of this
+checkout to inspect the source locations behind a tradeoff. The second
+scenario assumes more frequent graph changes and a narrower scoring contract.
+
+```sh
+cargo coupling --design --json --exclude-tests --context docs/examples/design-context.toml ./src |
+  jq '.design.scenarios[] |
+  {name, worsened_edges, improved_edges, observations}'
+```
+
+`observations` is ordered by the largest drop in balance first. Each row keeps
+the same source location and usage for both `current` and `hypothetical`.
+Both states include all three dimensions, the score and the profile. Counts
+refer to individual observations, including repeated references between the
+same modules. Equal scores count toward neither improvement nor worsening.
+Text shows up to five rows per scenario. In **Scenarios**, expand the
+observations to inspect the full comparison and open the corresponding source.
+
+With `--exclude-tests`, the analyzer removes recognized test items before it
+resolves imports or deduplicates references. It recognizes test functions,
+inline `mod tests`, and direct `#[cfg(test)]` on items. Separately discovered
+files and compound `cfg` expressions can still contribute observations.
+Use `[analysis].exclude` for known test-only paths.
+
+### What else might have to ship?
+
+With `--focus` or `--changed-since`, `impact[].lifecycle_peers` lists members of
+the origin's declared build, test or release units outside the reported code
+and shared-rule scope. If a catalog module also ships in `shop` but has no path
+from pricing, review the catalog rollout alongside the pricing change. The
+entry gives the stage, unit and module. A test suite named `shop` is distinct
+from a release unit named `shop`. Membership adds no source paths, test
+candidates or grade penalties. Depth limits and missing context can hide
+other relationships. An empty list alone cannot prove independent delivery.
+
+### Work priority
 
 Priority is `(severity weights + reachable consumers +
 4 if planned + 4 if frozen) × business_value`. Critical/high/medium/low findings

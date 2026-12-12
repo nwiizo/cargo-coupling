@@ -1,15 +1,16 @@
 //! Compare proposed design changes and review retained decisions.
 
 use super::{
-    context::{DesignContext, ReviewTrigger},
+    context::{DesignContext, ReviewTrigger, Scenario},
     graph::DependencyGraph,
     model::{
         Alternative, ChangeImpact, Coordination, DecisionReview, EdgeEvidence, EndpointKind,
-        InheritedExposure, Priority, ScenarioResult,
+        InheritedExposure, Priority, ScenarioObservation, ScenarioResult, ScenarioState,
     },
     organization::{self, component_for, selected},
 };
 use crate::balance::score::normalized_balance as balance;
+use crate::metrics::module::ChangeProfile;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Change proximity first, then the shared priority ordering. Names break ties
@@ -176,33 +177,78 @@ pub(super) fn alternatives<'a>(
     alternatives
 }
 
+fn compare_observation(scenario: &Scenario, edge: &EdgeEvidence) -> Option<ScenarioObservation> {
+    let mut changes = scenario
+        .changes
+        .iter()
+        .filter(|change| {
+            organization::matches(&change.source, &edge.source)
+                && organization::matches(&change.target, &edge.target)
+        })
+        .peekable();
+    changes.peek()?;
+    let (mut strength, mut distance, mut volatility) =
+        (edge.strength, edge.distance, edge.volatility);
+    for change in changes {
+        strength = change.strength.unwrap_or(strength);
+        distance = change.distance.unwrap_or(distance);
+        volatility = change.volatility.unwrap_or(volatility);
+    }
+    Some(ScenarioObservation {
+        source: edge.source.clone(),
+        target: edge.target.clone(),
+        file_path: edge.file_path.clone(),
+        line: edge.line,
+        observed_usage: edge.observed_usage.clone(),
+        current: ScenarioState {
+            strength: edge.strength,
+            distance: edge.distance,
+            volatility: edge.volatility,
+            balance: edge.balance,
+            profile: edge.profile,
+        },
+        hypothetical: ScenarioState {
+            strength,
+            distance,
+            volatility,
+            balance: balance(strength, distance, volatility),
+            profile: ChangeProfile::from_values(strength, distance, volatility),
+        },
+    })
+}
+
 pub(super) fn scenarios(
     edges: &[EdgeEvidence],
     context: &DesignContext,
     coverage: &mut Vec<String>,
 ) -> Vec<ScenarioResult> {
     context.scenarios.iter().map(|scenario| {
-        let mut current = 0.0;
-        let mut hypothetical = 0.0;
-        let mut count = 0;
-        for edge in edges {
-            let changes: Vec<_> = scenario.changes.iter().filter(|change| organization::matches(&change.source, &edge.source) && organization::matches(&change.target, &edge.target)).collect();
-            if changes.is_empty() { continue; }
-            let (mut strength, mut distance, mut volatility) = (edge.strength, edge.distance, edge.volatility);
-            for change in changes {
-                strength = change.strength.unwrap_or(strength);
-                distance = change.distance.unwrap_or(distance);
-                volatility = change.volatility.unwrap_or(volatility);
-            }
-            current += edge.balance;
-            hypothetical += balance(strength, distance, volatility);
-            count += 1;
+        let mut observations: Vec<_> = edges.iter()
+            .filter_map(|edge| compare_observation(scenario, edge))
+            .collect();
+        let delta = |row: &ScenarioObservation| row.hypothetical.balance - row.current.balance;
+        observations.sort_by(|a, b| {
+            delta(a).total_cmp(&delta(b))
+                .then_with(|| (&a.source, &a.target, &a.file_path, a.line, &a.observed_usage)
+                    .cmp(&(&b.source, &b.target, &b.file_path, b.line, &b.observed_usage)))
+                .then_with(|| a.current.strength.total_cmp(&b.current.strength))
+                .then_with(|| a.current.distance.total_cmp(&b.current.distance))
+                .then_with(|| a.current.volatility.total_cmp(&b.current.volatility))
+        });
+        let count = observations.len();
+        if count == 0 {
+            coverage.push(format!("Scenario '{}' matched no observed edges in this scope.", scenario.name));
         }
-        if count == 0 { coverage.push(format!("Scenario '{}' matched no observed edges in this scope.", scenario.name)); }
+        let mean = |score: fn(&ScenarioObservation) -> f64| {
+            (count > 0).then(|| observations.iter().map(score).sum::<f64>() / count as f64)
+        };
         ScenarioResult {
             name: scenario.name.clone(), description: scenario.description.clone(), affected_edges: count,
-            current_balance: (count > 0).then(|| current / count as f64),
-            hypothetical_balance: (count > 0).then(|| hypothetical / count as f64),
+            current_balance: mean(|row| row.current.balance),
+            hypothetical_balance: mean(|row| row.hypothetical.balance),
+            worsened_edges: observations.iter().filter(|row| delta(row) < 0.0).count(),
+            improved_edges: observations.iter().filter(|row| delta(row) > 0.0).count(),
+            observations,
             assumptions: vec!["Dimension changes are supplied assumptions; scores average matched observations only and do not predict whole-system quality. Later matching changes override earlier values for each dimension.".into(), "Source code, business classifications and the observed report are not changed.".into()],
         }
     }).collect()
@@ -357,8 +403,37 @@ mod tests {
             distance: 1.0,
             volatility: 1.0,
             balance: balance(strength, 1.0, 1.0),
+            profile: ChangeProfile::from_values(strength, 1.0, 1.0),
             unknowns: vec![],
         }
+    }
+
+    #[test]
+    fn equal_scenario_means_do_not_hide_opposite_changes() {
+        let context = DesignContext::parse(
+            r#"
+version = 1
+[[scenarios]]
+name = "narrow"
+description = "Compare two integrations with the same provider"
+[[scenarios.changes]]
+source = "consumer"
+target = "provider"
+strength = 0.5
+"#,
+        )
+        .unwrap();
+        let run = |edges: [EdgeEvidence; 2]| scenarios(&edges, &context, &mut vec![]).remove(0);
+        let result = run([edge(0.0), edge(1.0)]);
+        assert_eq!(result.current_balance, Some(0.5));
+        assert_eq!(result.hypothetical_balance, Some(0.5));
+        assert_eq!(result.improved_edges, 1);
+        assert_eq!(result.worsened_edges, 1);
+        assert_eq!(result.observations[0].current.strength, 0.0);
+        assert_eq!(
+            serde_json::to_value(result).unwrap(),
+            serde_json::to_value(run([edge(1.0), edge(0.0)])).unwrap()
+        );
     }
 
     #[test]

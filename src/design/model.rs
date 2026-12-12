@@ -5,6 +5,7 @@ use super::{
     graph::{ImpactPath, Reachability},
     source::{SourceFinding, SourceItem},
 };
+use crate::metrics::module::ChangeProfile;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -49,6 +50,7 @@ pub struct EdgeEvidence {
     pub distance: f64,
     pub volatility: f64,
     pub balance: f64,
+    pub profile: ChangeProfile,
     pub unknowns: Vec<String>,
 }
 
@@ -67,7 +69,16 @@ pub struct ChangeImpact {
     pub changed_items: Vec<String>,
     pub reachability: Reachability,
     pub contextual_reachability: ContextImpact,
+    /// Declared unit members outside the current code and shared-rule review.
+    pub lifecycle_peers: Vec<LifecyclePeer>,
     pub tests: Vec<TestCandidate>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LifecyclePeer {
+    pub kind: String,
+    pub unit: String,
+    pub module: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -165,7 +176,31 @@ pub struct ScenarioResult {
     pub affected_edges: usize,
     pub current_balance: Option<f64>,
     pub hypothetical_balance: Option<f64>,
+    /// Matched observations, largest drop in balance first.
+    pub observations: Vec<ScenarioObservation>,
+    pub worsened_edges: usize,
+    pub improved_edges: usize,
     pub assumptions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ScenarioObservation {
+    pub source: String,
+    pub target: String,
+    pub file_path: Option<String>,
+    pub line: usize,
+    pub observed_usage: Option<String>,
+    pub current: ScenarioState,
+    pub hypothetical: ScenarioState,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct ScenarioState {
+    pub strength: f64,
+    pub distance: f64,
+    pub volatility: f64,
+    pub balance: f64,
+    pub profile: ChangeProfile,
 }
 
 #[derive(Debug, Clone, Serialize)]

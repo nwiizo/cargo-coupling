@@ -205,6 +205,12 @@ distance = 0.0
     assert!(design["scenarios"][0]["hypothetical_balance"].is_number());
     assert_eq!(design["scenarios"][1]["affected_edges"], 0);
     assert!(design["scenarios"][1]["hypothetical_balance"].is_null());
+    assert_eq!(
+        design["scenarios"][1]["observations"],
+        serde_json::json!([])
+    );
+    assert_eq!(design["scenarios"][1]["worsened_edges"], 0);
+    assert_eq!(design["scenarios"][1]["improved_edges"], 0);
     assert!(
         design["hierarchy"]
             .as_array()

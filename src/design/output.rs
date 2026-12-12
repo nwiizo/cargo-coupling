@@ -1,6 +1,7 @@
 //! Human-readable rendering of the same assessment used by the Web UI.
 
 use super::{changes::Provenance, graph::ImpactPath, model::*};
+use crate::metrics::module::ChangeProfile;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -34,6 +35,7 @@ struct AgentImpact<'a> {
     changed_items: &'a [String],
     reachability: AgentReachability<'a>,
     contextual_reachability: AgentContextImpact<'a>,
+    lifecycle_peers: &'a [LifecyclePeer],
     tests: &'a [TestCandidate],
 }
 
@@ -126,6 +128,12 @@ pub fn write_agent_review<W: Write>(report: &DesignAssessment, writer: &mut W) -
                 max_depth: impact.contextual_reachability.max_depth,
                 truncated: impact.contextual_reachability.truncated,
             },
+            lifecycle_peers: bounded(
+                &format!("impact[{index}].lifecycle_peers"),
+                &impact.lifecycle_peers,
+                20,
+                &mut omitted,
+            ),
             tests: bounded(
                 &format!("impact[{index}].tests"),
                 &impact.tests,
@@ -168,6 +176,28 @@ pub fn write_agent_review<W: Write>(report: &DesignAssessment, writer: &mut W) -
     };
     serde_json::to_writer_pretty(&mut *writer, &review)?;
     writeln!(writer)
+}
+
+fn describe_profile(profile: ChangeProfile, japanese: bool) -> String {
+    if japanese {
+        let level = |high| if high { "高" } else { "低" };
+        format!(
+            "{}（変更の波及しやすさ {}、波及時の負担 {}、保守負担 {}）",
+            profile.classification.description_ja(),
+            level(profile.unstable),
+            level(profile.high_change_cost),
+            level(profile.high_maintenance_effort),
+        )
+    } else {
+        let level = |high| if high { "high" } else { "low" };
+        format!(
+            "{} (propagation {}, change cost {}, maintenance effort {})",
+            profile.classification.description_en(),
+            level(profile.unstable),
+            level(profile.high_change_cost),
+            level(profile.high_maintenance_effort),
+        )
+    }
 }
 
 pub fn write_assessment<W: Write>(
@@ -274,6 +304,25 @@ pub fn write_assessment<W: Write>(
                     "共有ルールの探索が深さの上限に達しました。"
                 )
             )?;
+        }
+        if !impact.lifecycle_peers.is_empty() {
+            writeln!(
+                writer,
+                "\n{}",
+                label(
+                    "Other modules sharing declared units outside the reported paths",
+                    "表示した影響経路の外で同じ作業単位を共有するモジュール",
+                )
+            )?;
+            for peer in &impact.lifecycle_peers {
+                let stage = match peer.kind.as_str() {
+                    "build" => label("Build", "ビルド"),
+                    "release" => label("Release", "リリース"),
+                    _ => label("Test", "テスト"),
+                };
+                writeln!(writer, "- {stage} / {} — {}", peer.unit, peer.module)?;
+            }
+            writeln!(writer)?;
         }
         for test in &impact.tests {
             writeln!(
@@ -434,19 +483,48 @@ pub fn write_assessment<W: Write>(
     for scenario in &report.scenarios {
         writeln!(
             writer,
-            "- **{}**: {} edges, {} → {}. {}",
+            "- **{}**: {} {}, {} → {}. {}",
             scenario.name,
             scenario.affected_edges,
+            label("observations", "件の観測"),
             scenario
                 .current_balance
                 .map(|value| format!("{value:.3}"))
-                .unwrap_or_else(|| "unknown".into()),
+                .unwrap_or_else(|| label("unknown", "未確認").into()),
             scenario
                 .hypothetical_balance
                 .map(|value| format!("{value:.3}"))
-                .unwrap_or_else(|| "unknown".into()),
+                .unwrap_or_else(|| label("unknown", "未確認").into()),
             scenario.description
         )?;
+        if !scenario.observations.is_empty() {
+            writeln!(
+                writer,
+                "  - {} {} / {} {}",
+                label("Worsened", "悪化"),
+                scenario.worsened_edges,
+                label("Improved", "改善"),
+                scenario.improved_edges
+            )?;
+        }
+        for row in scenario.observations.iter().take(5) {
+            writeln!(
+                writer,
+                "  - {} → {} ({}:{}): {:.3} → {:.3}",
+                row.source,
+                row.target,
+                row.file_path.as_deref().unwrap_or("?"),
+                row.line,
+                row.current.balance,
+                row.hypothetical.balance
+            )?;
+            writeln!(
+                writer,
+                "    - {} → {}",
+                describe_profile(row.current.profile, japanese),
+                describe_profile(row.hypothetical.profile, japanese)
+            )?;
+        }
     }
     writeln!(
         writer,
@@ -545,6 +623,7 @@ pub fn write_assessment<W: Write>(
             edge.line,
             edge.reason
         )?;
+        writeln!(writer, "  - {}", describe_profile(edge.profile, japanese))?;
     }
     writeln!(
         writer,

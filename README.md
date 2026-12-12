@@ -330,7 +330,7 @@ Represents how tightly components depend on each other.
 
 > Cross-module access to a private field does not compile in Rust, so field access on a deliberately-public type is use of the published record (Model), not intrusion.
 
-→ Lower in the table = **weaker** coupling (preferred)
+Use these observations as clues. Sharing implementation knowledge can be appropriate within a cohesive boundary.
 
 ### 2. Distance
 
@@ -356,25 +356,15 @@ How frequently a component changes. This is calculated from Git history and can 
 | **Medium** | Occasionally changes | 3-10 changes | - | 0.50 |
 | **High** | Frequently changes | 11+ changes | Core | 1.00 |
 
-> **Note**: Volatility requires Git history. Use `cargo coupling ./src` (not `--no-git`) to enable volatility analysis.
+The summary, design review, and graph use the provider's configured subdomain first, then a volatility override, then the history signal. With no history or configuration, the analyzer assumes Low. Check the analysis manifest before relying on that assumption.
 
 Khononov's rationale is that volatility is not always bad. Core subdomains have essential volatility because they contain the evolving business model. Supporting and generic subdomains should be stable; if they churn heavily, the tool reports **Accidental Volatility**.
 
 ## The Balance Law
 
-Good design follows this principle:
-
-```
-Strong coupling is only acceptable when distance is close OR volatility is low
-```
-
-Expressed as a logical formula:
-
-```
-BALANCED = (STRENGTH ≤ threshold) OR (DISTANCE = near) OR (VOLATILITY = low)
-```
-
-Or Khononov's formula:
+Khononov's binary model captures two ways to keep maintenance manageable.
+Keep responsibilities that change together close, and let independent ones
+evolve separately. Low provider volatility can compensate for either mismatch.
 
 ```
 BALANCE = (STRENGTH XOR DISTANCE) OR NOT VOLATILITY
@@ -387,11 +377,17 @@ BALANCE = (STRENGTH XOR DISTANCE) OR NOT VOLATILITY
 
 | Strength | Distance | Volatility | Decision | Reason |
 |----------|----------|------------|----------|--------|
-| Strong | Close | Low-Medium | ✅ OK | High cohesion, changes are localized |
-| Weak | Far | Any | ✅ OK | Loose coupling with healthy dependencies |
-| Strong | Far | Any | ⚠️ Needs improvement | Change impact spreads widely (global complexity) |
-| Strong | Any | High | ⚠️ Needs improvement | Changes cascade through the system |
-| Weak | Close | Low | 🤔 Consider | Opportunity for integration (possibly over-modularized) |
+| Strong | Close | Any | High cohesion | Even frequent joint changes stay local |
+| Weak | Far | Any | Loose coupling | A narrow boundary can contain upstream changes |
+| Strong | Far | Low or Medium | Acceptable | Revisit if the provider starts changing often |
+| Weak | Close | Low or Medium | Acceptable | Shared lifecycle work may be tolerable |
+| Strong | Far | High | Global complexity | Check which knowledge must cross the boundary |
+| Weak | Close | High | Local complexity | Check for unrelated responsibilities that must ship together |
+
+These categories use strength and distance of at least 0.50 for strong and far.
+The design view treats scenario volatility of 0.75 or above as High.
+They describe individual observations. The numeric score and CI findings
+have separate criteria.
 
 ## Improvement Patterns
 
@@ -525,9 +521,10 @@ permission to refactor.
 
 ```bash
 cargo coupling --design .
+cargo coupling --design --focus design::planning --context docs/examples/design-context.toml --jp ./src
 cargo coupling --changed-since main --impact-depth 4 --json .
 cargo coupling --impact analyzer --impact-depth 3 --json .
-cargo coupling --web --context ./design-context.toml --no-open .
+cargo coupling --web --context docs/examples/design-context.toml --no-open ./src
 ```
 
 Optional context describes change plans, business importance, effort, ownership,
@@ -536,21 +533,27 @@ and accepted decisions. Static observations, supplied facts, and unknowns stay
 distinct. See the [design-analysis guide](docs/design-analysis.md) for a complete
 input example, Web workflows, scoring rules, and analysis limits.
 
+Use `--design --json` to inspect `design.edges[].profile`. A volatile provider
+with a strong, nearby consumer can cause frequent joint changes with little
+coordination cost. A distant consumer behind a narrow contract can have the
+opposite profile. Compare `design.scenarios[].observations` to see which
+relationships improve or worsen even when the mean balance stays the same.
+The [sample context](docs/examples/design-context.toml) supplies hypothetical
+changes for this checkout. Its owners, estimates and plans are examples.
+
 ## Numeric Implementation
 
 In the actual implementation:
 
 ```rust
 let alignment = (strength - distance).abs();
-let stability = 1.0 - volatility;
-let score = alignment.max(stability);
+let volatility_compensation = 1.0 - volatility;
+let score = alignment.max(volatility_compensation);
 ```
 
-All dimensions are normalized to `[0, 1]`. Stability compensates for any
-strength/distance combination; strong, nearby dependencies can remain balanced
-even when volatile. v0.4.0 identifies this methodology as
-`khononov-compensation-v2`. Scores from the previous formula are not directly
-comparable. Health grades continue to use the issue-based grading policy.
+All dimensions are normalized to `[0, 1]`. The methodology identifier remains
+`khononov-compensation-v4`. Health grades continue to use the issue-based
+grading policy.
 
 ## CLI Options
 
@@ -665,7 +668,7 @@ Grade: B (Good) | Score: 0.67/1.00 | Modules: 14
 Balance State:
   ✅ High Cohesion (strong+close): 24 (6%)
   ✅ Loose Coupling (weak+far): 5 (1%)
-  🤔 Acceptable (strong+far+stable): 352 (92%)
+  🤔 Acceptable (strong+far or weak+close, low/medium volatility): 352 (92%)
 
 Detected Issues:
   🟡 Medium: 3
@@ -694,7 +697,7 @@ $ cargo coupling --summary --jp ./src
 バランス状態:
   ✅ 高凝集 (強い結合 + 近い距離): 24 (6%) ← 理想的
   ✅ 疎結合 (弱い結合 + 遠い距離): 5 (1%) ← 理想的
-  🤔 許容可能 (強い結合 + 遠い距離 + 安定): 352 (92%)
+  🤔 許容可能 (強く遠い、または弱く近い結合で変動性が低〜中): 352 (92%)
 
 優先的に対処すべき問題:
   - 神モジュール (責務が多すぎる) | metrics
@@ -703,8 +706,9 @@ $ cargo coupling --summary --jp ./src
 設計判断ガイド (Khononov):
   ✅ 強い結合 + 近い距離 → 高凝集 (理想的)
   ✅ 弱い結合 + 遠い距離 → 疎結合 (理想的)
-  🤔 強い結合 + 遠い距離 + 安定 → 許容可能
-  ❌ 強い結合 + 遠い距離 + 頻繁に変更 → 要リファクタリング
+  🤔 強く遠い、または弱く近い結合 + 変動性が低〜中 → 許容可能
+  🔍 弱い結合 + 近い距離 + 頻繁に変更 → 責務を分ける余地を確認
+  ❌ 強い結合 + 遠い距離 + 頻繁に変更 → 変更の波及範囲を確認
 ```
 
 ### Coupling Distribution
@@ -1022,7 +1026,7 @@ Please keep the following limitations in mind:
 
 ## Architecture Documentation
 
-For the design-review behavior in v0.4.1, see the
+For design-review behavior, see the
 [model and regression cases](docs/modularity-conformance.md).
 
 Follow a project from Rust source and Git history to a terminal report or an interactive graph.

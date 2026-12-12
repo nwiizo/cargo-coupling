@@ -699,6 +699,7 @@ export function edgeDataToDetails(edge) {
         balanceLabel: dims.balance?.label ?? 'Unknown',
         classification: dims.balance?.classification ?? '',
         classificationJa: dims.balance?.classification_ja ?? '',
+        profile: dims.balance?.profile,
         interpretation: dims.balance?.interpretation ?? '',
         connascence: dims.connascence ?? null,
         issue: edge.issue,

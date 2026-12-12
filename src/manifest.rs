@@ -119,18 +119,18 @@ pub fn build_manifest(ctx: &ManifestContext) -> AnalysisManifest {
 
     if !ctx.git_used {
         notes.push(
-            "Git history was not analyzed (--no-git or no repository): volatility and temporal \
-             (co-change) coupling were skipped, so scores reflect structure only."
+            "Git history was not analyzed (--no-git or no repository). Churn and co-change are unknown. \
+             Configured volatility still applies. Other edges default to Low."
                 .to_string(),
         );
         notes_ja.push(
-            "Git履歴は解析されませんでした (--no-git またはリポジトリ外): 変更頻度と時間的な共変更結合はスキップされ、スコアは構造のみを反映します。"
+            "Git履歴は解析されませんでした (--no-git またはリポジトリ外)。変更回数と同時変更は未確認です。変動性には設定値を使い、未設定の依存先には既定値の「低」を使います。"
                 .to_string(),
         );
     }
     if ctx.tests_excluded {
         notes.push(
-            "Test code was excluded: couplings that originate in tests are not counted."
+            "Test code was excluded where recognized (#[test], #[cfg(test)], inline mod tests). Separate files and complex cfg expressions may still contribute dependencies."
                 .to_string(),
         );
         notes_ja.push(

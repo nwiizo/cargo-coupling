@@ -83,7 +83,7 @@ pub(super) fn change_impact(
                 .cmp(&(right_rank, right.path.len(), &right.item.file_path, right.item.line, &right.item.name))
         });
         let tests = tests.into_iter().map(|(_, test)| test).collect();
-        ChangeImpact { origin, changed_items: items.into_iter().collect(), reachability, contextual_reachability, tests }
+        ChangeImpact { origin, changed_items: items.into_iter().collect(), reachability, contextual_reachability, lifecycle_peers: vec![], tests }
     }).collect();
     (impact, changed_modules)
 }
