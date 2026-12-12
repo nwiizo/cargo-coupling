@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.4.2
 
 - Filter recognized test-only items before collecting and deduplicating
   dependencies with `--exclude-tests`. This preserves the location of the
@@ -10,7 +10,8 @@
   Numeric scores and CI gates keep their existing rules.
 - Show change propagation, coordination cost and maintenance effort in
   design evidence and Web inspectors. Compare individual observations across
-  scenarios and surface additional build, test and release peers for changes.
+  scenarios, treat floating-point roundoff as a tie and surface additional
+  build, test and release peers for changes.
 - JSON gains additive fields. Rust callers using exhaustive struct literals
   should supply `profile` for `EdgeEvidence` and `BalanceValue`,
   `lifecycle_peers` for `ChangeImpact`, and `observations`, `worsened_edges`

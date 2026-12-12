@@ -1,6 +1,6 @@
 [package]
 name = "cargo-coupling"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 rust-version = "1.99"
 description = "A coupling analysis tool for Rust projects - measuring the 'right distance' in your code"
