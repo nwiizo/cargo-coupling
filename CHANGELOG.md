@@ -17,6 +17,8 @@
   `lifecycle_peers` for `ChangeImpact`, and `observations`, `worsened_edges`
   and `improved_edges` for `ScenarioResult`. The public `Pain` description
   now uses the Web label “Global Complexity”.
+- Locked builds use pin-project-lite 0.2.19. The previous lockfile pinned
+  version 0.2.18, which was yanked.
 
 ## v0.4.1
 
