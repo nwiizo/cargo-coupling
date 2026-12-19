@@ -34,7 +34,7 @@ use cargo_coupling::{
 #[derive(Parser, Debug)]
 #[command(name = "cargo")]
 #[command(bin_name = "cargo")]
-#[command(author, version, about, long_about = None)]
+#[command(author, version, propagate_version = true, about, long_about = None)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -43,6 +43,9 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Commands {
     /// Analyze coupling in a Rust project
+    #[command(
+        after_long_help = "Review a change\n  cargo coupling --summary ./src\n  cargo coupling --hotspots=10 ./src\n  cargo coupling --blind-spots ./src\n\nCheck analysis coverage before prioritizing a hotspot."
+    )]
     Coupling(Args),
 }
 
