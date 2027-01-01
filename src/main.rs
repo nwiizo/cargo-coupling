@@ -27,7 +27,7 @@ use cargo_coupling::{
     },
     diff_ref_analysis, generate_ai_output_with_thresholds, generate_report_with_options,
     generate_summary_with_options, load_compiled_config, load_lock_versions_near,
-    web::{DEFAULT_HISTORY_MAX_POINTS, ServerConfig, server::start_server_with_history_status},
+    web::{DEFAULT_HISTORY_MAX_POINTS, ServerConfig, server::start_server_with_scope},
 };
 
 /// cargo-coupling - Measure the "right distance" in your Rust code
@@ -106,7 +106,7 @@ struct Args {
 
     // === Web visualization options ===
     /// Start web server for interactive visualization
-    #[arg(long)]
+    #[arg(long, group = "scope_origin")]
     web: bool,
 
     /// Port for web server (default: 3000)
@@ -122,7 +122,7 @@ struct Args {
     api_endpoint: Option<String>,
 
     // === Job-focused CLI options ===
-    /// Show top N refactoring hotspots (default: 5). Use --hotspots or --hotspots=N
+    /// Rank modules for review. Add --verbose for measurements, locations and Git co-changes
     #[arg(long, value_name = "N", num_args = 0..=1, require_equals = true, default_missing_value = "5")]
     hotspots: Option<usize>,
 
@@ -139,8 +139,17 @@ struct Args {
     agent: bool,
 
     /// Focus design review on a module and its potential consumers
-    #[arg(long, value_name = "MODULE", conflicts_with_all = ["history", "deps", "impact", "trace", "hotspots", "summary", "check", "web", "ai"])]
+    #[arg(long, group = "scope_origin", value_name = "MODULE", conflicts_with_all = ["history", "deps", "impact", "trace", "hotspots", "summary", "check", "web", "ai"])]
     focus: Option<String>,
+
+    /// Compare a --focus or --web selection with a wider scope, keeping the original scores
+    #[arg(long, value_name = "WIDER_PATH", requires = "scope_origin", conflicts_with_all = ["baseline", "changed_since", "history"])]
+    scope_diff: Option<PathBuf>,
+
+    /// Compare --focus consumers with co-edits over N first-parent commits
+    #[arg(long, value_name = "N", requires = "focus", value_parser = clap::value_parser!(u32).range(1..),
+        conflicts_with_all = ["no_git", "baseline", "changed_since", "agent", "scope_diff", "context", "design"])]
+    backtest: Option<u32>,
 
     /// Optional versioned design facts (default: search for .coupling-context.toml)
     #[arg(long, value_name = "PATH", conflicts_with_all = ["history", "deps", "impact", "trace", "hotspots", "summary", "check"])]
@@ -300,6 +309,26 @@ fn run_coupling(args: Args) -> Result<i32, Box<dyn std::error::Error>> {
         );
     }
 
+    if let (Some(count), Some(focus)) = (args.backtest, args.focus.as_deref()) {
+        let replay = cargo_coupling::design::backtest::evaluate(
+            &args.path,
+            &config,
+            &thresholds,
+            focus,
+            count,
+            args.impact_depth.map(|depth| depth as usize),
+        )?;
+        let mut writer = report_writer(args.output.as_deref())?;
+        if args.json {
+            serde_json::to_writer_pretty(&mut writer, &replay)?;
+            writeln!(writer)?;
+        } else {
+            replay.write_text(args.japanese, &mut writer)?;
+        }
+        writer.flush()?;
+        return Ok(0);
+    }
+
     // --history: time-series coupling health across git revisions. Independent of
     // the snapshot analysis below, so handle it here and return early.
     if let Some(max_points) = args.history {
@@ -433,11 +462,12 @@ fn run_coupling(args: Args) -> Result<i32, Box<dyn std::error::Error>> {
 
         // Run the web server using tokio runtime
         let rt = tokio::runtime::Runtime::new()?;
-        rt.block_on(start_server_with_history_status(
+        rt.block_on(start_server_with_scope(
             metrics,
             thresholds,
             server_config,
             git_used,
+            args.scope_diff,
         ))
         .map_err(|e| -> Box<dyn std::error::Error> { e })?;
 
@@ -491,7 +521,7 @@ fn write_snapshot_output(
         || args.changed_since.is_some()
         || args.context.is_some()
     {
-        let assessment = cargo_coupling::design::assessment::assess(
+        let review = cargo_coupling::design::assessment::review(
             metrics,
             config,
             thresholds,
@@ -506,17 +536,46 @@ fn write_snapshot_output(
                 git_used,
             },
         )?;
+        let scope_diff = args
+            .scope_diff
+            .as_deref()
+            .map(|wider| {
+                cargo_coupling::design::scope::compare(
+                    metrics,
+                    &review.assessment,
+                    config,
+                    args.context.as_deref(),
+                    wider,
+                )
+            })
+            .transpose()?;
         if args.agent {
-            cargo_coupling::design::output::write_agent_review(&assessment, writer)?;
+            cargo_coupling::design::output::write_agent_review_with_scope(
+                &review.assessment,
+                &review.evidence,
+                scope_diff,
+                writer,
+            )?;
         } else if args.json {
             let snapshot =
                 cargo_coupling::cli_output::json_snapshot(metrics, thresholds, manifest, None);
             let mut json = serde_json::to_value(snapshot)?;
-            json["design"] = serde_json::to_value(assessment)?;
+            json["design"] = serde_json::to_value(review)?;
+            if let Some(diff) = scope_diff {
+                json["design"]["scope_diff"] = serde_json::to_value(diff)?;
+            }
             serde_json::to_writer_pretty(&mut *writer, &json)?;
             writeln!(writer)?;
         } else {
-            cargo_coupling::design::output::write_assessment(&assessment, args.japanese, writer)?;
+            if let Some(diff) = scope_diff {
+                diff.write_text(args.japanese, writer)?;
+            }
+            cargo_coupling::design::output::write_review(
+                &review.assessment,
+                &review.evidence,
+                args.japanese,
+                writer,
+            )?;
         }
         return Ok(0);
     }
@@ -588,6 +647,12 @@ fn write_snapshot_output(
     // --hotspots: Show top refactoring targets
     if let Some(limit) = args.hotspots {
         generate_hotspots_output(metrics, thresholds, limit, args.verbose, writer)?;
+        cargo_coupling::report::write_manifest_summary(
+            manifest,
+            args.japanese,
+            args.blind_spots || args.all,
+            writer,
+        )?;
         return Ok(0);
     }
 
@@ -770,6 +835,8 @@ mod tests {
             design: false,
             agent: false,
             focus: None,
+            scope_diff: None,
+            backtest: None,
             context: None,
             changed_since: None,
             impact_depth: None,

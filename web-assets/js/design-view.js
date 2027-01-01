@@ -31,7 +31,22 @@ const labels = {
     baseline: ['Baseline changes', '比較元からの変化'],
     questions: ['Questions before changing', '変更前の確認事項'],
     changes: ['Changed source items', '変更した関数・型'],
-    origins: ['Changed modules', '変更元モジュール'], reviews: ['Decisions to revisit', '見直しが必要な判断'],
+    origins: ['Change origins', '変更元モジュール'], reviews: ['Decisions to revisit', '見直しが必要な判断'],
+    references: ['Direct references · consumer → provider', '直接の参照 · 利用側 → 依存先'],
+    consumers: ['Consumer references', '利用側からの参照'], providers: ['Provider references', '依存先への参照'],
+    none: ['No direct internal references observed in this scope.', 'この解析範囲では内部モジュール間の直接の参照は見つかりませんでした。'],
+    compensation: ['Balance with stability compensation', '安定性による補正'],
+    providerVolatility: ['Provider volatility', '依存先の変動性'],
+    wider: ['Wider scope', '解析範囲の比較'], files: ['Files', 'ファイル数'],
+    extraCode: ['Additional consumers', '追加で見つかった利用側'], extraRules: ['Additional shared-rule paths', '共有ルール経由の追加の確認先'],
+    extraPeers: ['Additional shared units', '作業単位を共有する追加の確認先'], extraTests: ['Additional test candidates', '追加のテスト候補'],
+    scopeNote: ['Scores describe the original scope. Test candidates are unverified.', '測定値は元の解析範囲のものです。テスト候補は未実行です。'],
+    parse: ['Parse failures', '解析失敗'], unresolved: ['Unresolved endpoints', '未解決の参照先'],
+    outside: ['Out-of-scope files', '境界外のファイル'], skipped: ['Skipped crates', '未解析のクレート'],
+    noTests: ['No candidates found in this scope. Check integration tests and indirect calls.', 'この範囲では候補が見つかりません。統合テストや間接呼び出しを確認してください。'],
+    excluded: ['Test code was excluded from analysis.', 'テストコードは解析対象外です。'],
+    testGaps: ['No test function in the same file. Check integration and indirect tests.', '同じファイルにテスト関数が見つかりません。統合テストや間接的な検証を確認してください。'],
+    added: ['Added dependency', '追加された依存'], removed: ['Removed dependency', 'なくなった依存'],
     pathsHelp: ['Arrows run from the change origin toward affected consumers; dependency arrows run in the opposite direction.', '矢印は変更元から影響先への順序です。コードの依存方向とは逆になります。'],
 };
 const tr = key => labels[key]?.[state.currentLang === 'ja' ? 1 : 0] ?? key;
@@ -109,6 +124,72 @@ function sourceButton(card, item) {
     if (item.file_path) card.append(button(`${tr('source')} · ${item.file_path.split('/').pop()}:${item.line || 1}`, () => showSource(item)));
 }
 
+export function measurementRows(edge) {
+    const value = number => Number.isFinite(number) ? number.toFixed(2) : tr('unknown');
+    return [
+        ['Observed usage', edge.observed_usage ?? tr('unknown')],
+        ['Inferred strength', `${edge.inferred_strength ?? tr('unknown')} (${value(edge.strength)})`],
+        [t('distance'), value(edge.distance)], [tr('providerVolatility'), value(edge.volatility)],
+        ['Balance', value(edge.balance)],
+        [t('classification'), edge.profile && t(edge.profile.classification.replaceAll('-', '_'))],
+        ...changeProfileRows(edge.profile),
+    ];
+}
+
+function showReferences(card, references) {
+    card.append(el('h4', tr('references')));
+    if (!references.consumers.total && !references.providers.total) card.append(el('p', tr('none'), 'design-muted'));
+    for (const direction of ['consumers', 'providers']) {
+        const { total, samples } = references[direction];
+        if (!total) continue;
+        card.append(el('p', `${tr(direction)} (${samples.length}/${total})`, 'design-muted'));
+        for (const [index, sample] of samples.entries()) {
+            const { edge } = sample;
+            const detail = el('details', null, 'design-reference');
+            detail.open = index === 0;
+            detail.append(el('summary', `${edge.source} → ${edge.target} · ${edge.observed_usage ?? tr('unknown')}`));
+            detail.append(el('p', sample[state.currentLang] ?? sample.en));
+            sourceButton(detail, edge);
+            const rows = measurementRows(edge);
+            if (sample.uncompensated != null) rows.push([tr('compensation'), `${sample.uncompensated.toFixed(2)} → ${edge.balance.toFixed(2)}`]);
+            facts(detail, rows);
+            card.append(detail);
+        }
+    }
+}
+
+function showScope(card, scope) {
+    const block = el('section', null, 'design-scope');
+    block.append(el('h4', `${tr('wider')} · ${scope.wider_origin}`), el('p', scope.wider_scope, 'design-muted'), el('p', tr('scopeNote')));
+    facts(block, [
+        [tr('files'), `${scope.original_files} → ${scope.wider_files}`],
+        [tr('extraCode'), scope.additional_consumers.join(' · ') || '0'],
+        [tr('extraRules'), scope.additional_rule_consumers.join(' · ') || '0'],
+        [tr('extraPeers'), scope.additional_lifecycle_peers.map(p => `${p.module} (${tr(p.kind)} / ${p.unit})`).join(' · ') || '0'],
+    ]);
+    // Wider files are outside the source viewer's allowlist.
+    const count = scope.additional_tests.length;
+    const tests = el(count ? 'details' : 'p');
+    const heading = `${tr('extraTests')} (${count})`;
+    if (count) {
+        tests.append(el('summary', heading));
+        tests.open = count <= 3;
+        const prefix = scope.wider_scope + '/';
+        notes(tests, scope.additional_tests.map(test => {
+            const path = test.file_path.startsWith(prefix) ? test.file_path.slice(prefix.length) : test.file_path;
+            return `${test.name} · ${path}:${test.line}${test.test_kind === 'ignored' ? ' #[ignore]' : ''}`;
+        }));
+    } else tests.textContent = heading;
+    block.append(tests);
+    if (scope.traversal_truncated) block.append(el('p', tr('truncated'), 'design-warning'));
+    const conditions = el('details');
+    conditions.open = Boolean(scope.parse_failures || scope.unresolved_endpoints || scope.boundary_skipped_files || scope.skipped_crates.length || scope.inventory_notes.length);
+    conditions.append(el('summary', tr('coverage')));
+    facts(conditions, [[tr('parse'), scope.parse_failures], [tr('unresolved'), scope.unresolved_endpoints], [tr('outside'), scope.boundary_skipped_files], [tr('skipped'), scope.skipped_crates.join(' · ')]]);
+    notes(conditions, scope.inventory_notes);
+    block.append(conditions); card.append(block);
+}
+
 function scenarioObservations(card, observations) {
     if (!observations?.length) return;
     const details = el('details');
@@ -140,11 +221,17 @@ function scenarioObservations(card, observations) {
 }
 
 export function setupDesignView(focus) { onFocus = focus; }
-export function showDesignView() {
+export function showDesignView(module) {
     const view = document.getElementById('design-view'); view.hidden = false;
     document.getElementById('sidebar')?.classList.remove('visible');
     document.getElementById('canvas-view-design')?.classList.add('active');
-    if (report) render(); else load();
+    if (module) traceModule(module);
+    else if (report) render();
+    else load();
+}
+function traceModule(module) {
+    selectedOrigin = module;
+    load(false, true);
 }
 export function hideDesignView() {
     document.getElementById('design-view').hidden = true;
@@ -164,21 +251,29 @@ async function json(path, signal) {
 }
 async function load(compare = false, focus = false) {
     request?.abort(); request = new AbortController();
+    const { signal } = request;
     const status = document.getElementById('design-status');
     status.textContent = tr('loading'); status.setAttribute('aria-busy', 'true');
+    status.scrollIntoView({ block: 'nearest' });
     const params = new URLSearchParams();
     if (compare && reference.trim()) params.set('changed_since', reference.trim());
     if (focus && selectedOrigin) params.set('focus', selectedOrigin);
     if (selectedDepth) params.set('depth', selectedDepth);
     try {
-        const next = await json(`/api/design?${params}`, request.signal);
-        report = next; limit = 50;
-        if (compare || focus) activeSection = 'impact';
+        const next = await json(`/api/design?${params}`, signal);
+        if (signal.aborted) return;
+        report = next; limit = 50; filter = '';
+        if (compare || focus || next.impact.length) activeSection = 'impact';
         status.textContent = ''; render();
+        if ((compare || focus) && !document.getElementById('design-view').hidden) {
+            const title = document.getElementById('design-results-title');
+            title.focus({ preventScroll: true });
+            title.scrollIntoView({ block: 'start' });
+        }
     } catch (error) {
         if (error.name === 'AbortError') return;
         status.replaceChildren(el('span', error.message), button(tr('retry'), () => load(compare, focus)));
-    } finally { status.removeAttribute('aria-busy'); }
+    } finally { if (!signal.aborted) status.removeAttribute('aria-busy'); }
 }
 
 function render() {
@@ -203,21 +298,22 @@ function render() {
     view.append(summary);
     const controls = el('div', undefined, 'design-controls');
     const compare = el('form');
-    const ref = input('design-reference', reference); ref.placeholder = 'HEAD~1'; ref.addEventListener('input', () => { reference = ref.value; });
+    const ref = input('design-reference', reference); ref.required = true; ref.placeholder = 'HEAD~1'; ref.addEventListener('input', () => { reference = ref.value; });
     const submit = el('button', tr('compare'), 'design-button'); submit.type = 'submit';
     compare.append(field(tr('reference'), ref), submit);
     compare.addEventListener('submit', event => { event.preventDefault(); load(true); });
     const explore = el('form');
     const origin = el('select'); origin.id = 'design-origin';
-    const modules = report.hierarchy.filter(b => b.level === 'module').map(b => b.name).sort();
+    const modules = report.origins ?? report.hierarchy.filter(b => b.level === 'module').map(b => b.name).sort();
     for (const name of modules) { const option = el('option', name); option.value = name; origin.append(option); }
     if (modules.includes(selectedOrigin)) origin.value = selectedOrigin;
     selectedOrigin = origin.value; origin.addEventListener('change', () => { selectedOrigin = origin.value; });
     const depth = input('design-depth', selectedDepth, 'number'); depth.addEventListener('input', () => { selectedDepth = depth.value; });
     const trace = el('button', tr('explore'), 'design-button'); trace.type = 'submit';
+    trace.disabled = !modules.length;
     explore.append(field(tr('module'), origin), field(tr('depth'), depth), trace);
     explore.addEventListener('submit', event => { event.preventDefault(); load(false, true); });
-    controls.append(compare, explore); view.append(controls);
+    controls.append(explore, compare); view.append(controls);
     const shell = el('div', undefined, 'design-shell');
     const nav = el('nav', undefined, 'design-nav'); nav.setAttribute('aria-label', tr('title'));
     for (const [en, ja, sections] of sectionGroups) {
@@ -254,12 +350,9 @@ function renderCards() {
         container.append(card); return;
     }
     let rows = report[activeSection] || [];
-    if (activeSection === 'baseline') rows = report.baseline?.findings || [];
+    if (activeSection === 'baseline') rows = [...(report.dependency_changes || []), ...(report.baseline?.findings || [])];
     if (activeSection === 'changes') rows = report.changes.files;
     if (activeSection === 'priorities' && effortOrder) rows = [...rows].sort((a, b) => (b.value_per_effort ?? -1) - (a.value_per_effort ?? -1) || b.priority_score - a.priority_score);
-    if (activeSection === 'impact') {
-        container.append(el('p', tr('pathsHelp'), 'design-muted'));
-    }
     const matching = rows.filter(row => JSON.stringify(row).toLowerCase().includes(filter.toLowerCase()));
     if (!matching.length) container.append(el('p', tr('empty'), 'design-empty'));
     matching.slice(0, limit).forEach(row => container.append(renderCard(activeSection, row)));
@@ -280,15 +373,24 @@ function renderCard(section, row) {
         }
         break;
     case 'baseline':
-        facts(card, [['Change', row.change], ['Issue', row.issue_type], ['Severity', row.severity], ['Balance', row.balance_score]]);
-        notes(card, [row.description]);
-        card.append(button(tr('graph'), () => onFocus?.([row.source, row.target])));
+        facts(card, [['Change', tr(row.change)], ['Issue', row.issue_type], ['Severity', row.severity], ['Balance', row.balance_score]]);
+        if (row.description) notes(card, [row.description]);
+        if (row.change !== 'removed') card.append(button(tr('graph'), () => onFocus?.([row.source, row.target])));
         break;
     case 'priorities':
         facts(card, [['Priority', row.priority_score.toFixed(2)], [tr('affected'), row.affected_modules], ['Issues', row.issue_count], ['Business weight', row.business_value], ['Effort (days)', row.effort_days ?? tr('unknown')], ['Priority / day', row.value_per_effort?.toFixed(2)], ['Planned changes', row.planned_changes], ['Frozen because', row.frozen_reason]]);
-        notes(card, row.reasons); card.append(pathView([row.module])); break;
-    case 'impact':
+        notes(card, row.reasons);
+        if (report.origins?.includes(row.module)) card.append(button(tr('explore'), () => traceModule(row.module)));
+        card.append(pathView([row.module])); break;
+    case 'impact': {
+        const gaps = report.without_local_tests?.[row.origin];
         notes(card, row.changed_items);
+        if (report.scope_diff) showScope(card, report.scope_diff);
+        if (gaps?.length) {
+            card.append(el('p', tr('testGaps'), 'design-warning'), el('p', gaps.join(' · '), 'design-muted'));
+        }
+        if (report.references) showReferences(card, report.references);
+        if (row.reachability?.paths.length || row.contextual_reachability?.paths.length) card.append(el('p', tr('pathsHelp'), 'design-muted'));
         for (const path of row.reachability?.paths || []) card.append(pathView(path.path));
         for (const path of row.contextual_reachability?.paths || []) {
             card.append(pathView(path.path));
@@ -300,12 +402,14 @@ function renderCard(section, row) {
             card.append(el('h4', tr('peers')));
             facts(card, row.lifecycle_peers.map(peer => [`${tr(peer.kind)} / ${peer.unit}`, peer.module]));
         }
-        if (row.tests?.length) {
+        if (report.provenance.tests_excluded) card.append(el('p', tr('excluded'), 'design-muted'));
+        else if (row.tests?.length) {
             const details = el('details'); details.append(el('summary', `${tr('tests')} (${row.tests.length})`));
             for (const test of row.tests) { details.append(el('p', `${test.item.name} · ${test.reason}`)); sourceButton(details, test.item); }
             card.append(details);
-        }
+        } else if (!gaps?.length) card.append(el('p', tr('noTests'), 'design-muted'));
         break;
+    }
     case 'exposures':
         card.append(pathView([...row.path].reverse()));
         facts(card, [['Essential volatility', row.essential_volatility ?? tr('unknown')], ['Observed changes', row.observed_changes ?? tr('unknown')], ['Upstream volatility', row.upstream_volatility], ['Weakest path strength', row.path_strength]]);
@@ -347,8 +451,7 @@ function renderCard(section, row) {
     case 'decisions':
         facts(card, [['Status', row.status], ['Modules', row.modules], ['Reason', row.reason]]); notes(card, row.triggered); notes(card, row.pending_checks); notes(card, row.evidence); notes(card, row.rejected_options); break;
     case 'edges':
-        facts(card, [['Observed usage', row.observed_usage], ['Inferred strength', row.inferred_strength], ['Origin', row.origin], ['Balance', row.balance.toFixed(2)],
-            [t('classification'), row.profile && t(row.profile.classification.replaceAll('-', '_'))], ...changeProfileRows(row.profile)]);
+        facts(card, [...measurementRows(row), ['Origin', row.origin]]);
         notes(card, [row.reason, ...row.unknowns]); sourceButton(card, row); break;
     }
     return card;

@@ -389,13 +389,7 @@ pub fn generate_summary_with_options<W: Write>(
         )?;
     }
 
-    write_manifest_section(
-        manifest,
-        jp,
-        show_structural_blind_spots,
-        ManifestFormat::Summary,
-        writer,
-    )?;
+    write_manifest_summary(manifest, jp, show_structural_blind_spots, writer)?;
 
     Ok(())
 }
@@ -403,7 +397,7 @@ pub fn generate_summary_with_options<W: Write>(
 // ===== Localization Helpers =====
 
 /// Get Japanese translation for issue type
-fn issue_type_japanese(issue_type: IssueType) -> &'static str {
+pub(crate) fn issue_type_japanese(issue_type: IssueType) -> &'static str {
     use IssueType;
     match issue_type {
         IssueType::GlobalComplexity => "グローバル複雑性 (遠距離への強い依存)",
@@ -1675,6 +1669,22 @@ fn default_manifest(metrics: &ProjectMetrics) -> AnalysisManifest {
 enum ManifestFormat {
     Markdown,
     Summary,
+}
+
+/// Render coverage for CLI views that do not include the project summary.
+pub fn write_manifest_summary(
+    manifest: &AnalysisManifest,
+    japanese: bool,
+    expanded: bool,
+    writer: &mut impl Write,
+) -> io::Result<()> {
+    write_manifest_section(
+        manifest,
+        japanese,
+        expanded,
+        ManifestFormat::Summary,
+        writer,
+    )
 }
 
 fn write_manifest_section<W: Write>(

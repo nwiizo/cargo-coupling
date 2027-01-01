@@ -7,6 +7,7 @@ cargo-coupling helps identify what to inspect before a change, why those boundar
 | Job | Command | Result |
 | --- | --- | --- |
 | Review one module before editing | `cargo coupling --agent --focus analyzer ./src` | Relevant impact paths, evidence, questions, and design options |
+| Check a partial analysis | `cargo coupling --agent --focus design::planning --scope-diff ./src ./src/design` | Additional review targets visible in the wider tree |
 | Review working-tree changes | `cargo coupling --agent --changed-since main ./src` | Changed origins, potential consumers, test candidates, and issue differences |
 | Inspect complete evidence | `cargo coupling --design --json --focus analyzer ./src` | Complete snapshot plus a focused design review |
 | Gate newly introduced findings | `cargo coupling --check --baseline main ./src` | Existing ratchet gate and its exit code |
@@ -20,6 +21,8 @@ The agent format has its own `format: "cargo-coupling/agent-review"` and `schema
 
 - `provenance` records source/context/config fingerprints, revision, dirty state, analyzer/scoring versions, and analysis settings. Compare these before reusing a report, and rerun after inputs change. Fingerprints identify observations; they are not signatures or proof of correctness.
 - `impact[].reachability` contains code paths. `contextual_reachability` separately contains paths using declared shared rules, including rule IDs and code-dependency evidence at each step. Git co-change and syntax similarity never become confirmed impact edges.
+- `without_local_tests` maps each change origin to modules whose file contains no recognized test function. Check `provenance.tests_excluded` when the map is empty. Integration tests may still exercise the module. Ignored tests count as present.
+- `dependency_changes` lists added and removed internal consumer → provider pairs. A change can appear here even when no finding crosses a threshold. The handoff limits this list and each list of modules without local tests to 20 and records omissions.
 - `impact[].lifecycle_peers` lists other modules sharing the origin's declared build, test or release units outside the reported paths. Check whether these modules need rebuilding, retesting or a coordinated rollout. The handoff includes up to 20 entries per origin and reports the rest in `omitted`.
 - `evidence[].profile` distinguishes likely propagation, cost if propagated and joint maintenance effort. The [design guide](design-analysis.md#how-could-a-provider-change-affect-this-consumer) explains the assumptions and numeric bounds.
 - `questions` identifies missing planning or verification information and points to the corresponding context field.
@@ -49,6 +52,34 @@ are not suggested as tests to execute. Ignored tests disclose that they require
 tests local to the origin, code-reachable tests, and declared-rule candidates.
 Attribute detection does not expand macros or select active `cfg` branches;
 test availability and results still need confirmation with the test runner.
+
+## Check the reach of a focused review
+
+`--scope-diff WIDER_PATH` takes one `--focus` or a selection in `--web` and compares the current
+source tree. Run a separate `--changed-since` or `--baseline` review for Git
+revision differences. The comparison reuses the original configuration,
+context, test filter and `--impact-depth`. It traverses the wider source graph
+without changing the primary measurements or collecting another Git history.
+Canonical source paths identify the same module even if a workspace adds a
+crate prefix. Ambiguous file identities and paths missing from the wider
+analysis cause an error.
+
+Only requests with this option receive `scope_diff` in the agent response
+or `design.scope_diff` in full JSON. Read `wider_scope`, `wider_origin`,
+`original_files` and `wider_files` before interpreting the additions.
+
+- `additional_consumers` lists newly observed reachable code consumers.
+- `additional_rule_consumers` lists modules reached via declared rules.
+- `additional_lifecycle_peers` separates build, test and release coordination.
+- `additional_tests` gives test names, file paths, lines and test kinds.
+  Test execution is still pending.
+
+Check the wider run's `parse_failures`, `unresolved_endpoints`,
+`boundary_skipped_files`, `skipped_crates`, `inventory_notes` and
+`traversal_truncated`. The agent response keeps up to 20 entries per list
+and records additional counts under `omitted["scope_diff.<list>"]`.
+The comparison reports additions only. An empty list cannot establish
+equivalence of two analyses or complete runtime coverage.
 
 ## Preserve intent outside the implementation
 

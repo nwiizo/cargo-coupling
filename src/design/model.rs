@@ -7,6 +7,23 @@ use super::{
 };
 use crate::metrics::module::ChangeProfile;
 use serde::Serialize;
+use std::collections::BTreeMap;
+
+/// Keep the published assessment and its struct literals usable by 0.5 clients.
+#[derive(Debug, Serialize)]
+pub struct Review {
+    #[serde(flatten)]
+    pub assessment: DesignAssessment,
+    #[serde(flatten)]
+    pub evidence: ReviewEvidence,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct ReviewEvidence {
+    /// Keyed by change origin. Empty when tests were excluded from analysis.
+    pub without_local_tests: BTreeMap<String, Vec<String>>,
+    pub dependency_changes: Vec<DependencyChange>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DesignAssessment {
@@ -281,6 +298,13 @@ pub struct BaselineSummary {
     pub score_delta: f64,
     pub notes: Vec<String>,
     pub findings: Vec<ComparedFinding>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DependencyChange {
+    pub change: &'static str,
+    pub source: String,
+    pub target: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -192,8 +192,9 @@ For quick, focused analysis without opening the web UI:
 cargo coupling --hotspots ./src
 cargo coupling --hotspots=10 ./src
 
-# With beginner-friendly explanations
+# Inspect the measurements and co-change evidence behind a priority
 cargo coupling --hotspots --verbose ./src
+cargo coupling --focus analyzer ./src
 
 # Analyze change impact for a specific module
 cargo coupling --impact main ./src
@@ -213,24 +214,29 @@ cargo coupling --json ./src
 cargo coupling --json ./src | jq '.hotspots[0]'
 ```
 
-Example `--hotspots --verbose` output:
+The hotspot priority combines weighted findings and reachable consumers.
+Each source observation has its own balance on the 0–1 scale. For example,
+the following excerpt shows a consumer that calls a volatile pricing module.
 
+```text
+orders → pricing::policy · FunctionCall · src/orders.rs:2
+  strength Functional (0.75) · distance 0.50 · provider volatility 1.00 · balance 0.25
+  Global Complexity (propagation high, change cost high, maintenance effort high)
 ```
-#1 my-project::main (Score: 55)
-   🟡 Medium: High Efferent Coupling
 
-   💡 What it means:
-      This module depends on too many other modules
+Read the arrow from consumer to provider. Before changing `pricing::policy`,
+check what `orders` assumes about the price. The same strength and distance
+with provider volatility 0 would give balance 1.00. In that case, verify
+whether the provider is likely to stay stable. A call alone cannot prove that
+two modules implement the same business rule.
 
-   ⚠️  Why it's a problem:
-      • Changes elsewhere may break this module
-      • Testing requires many mocks/stubs
-      • Hard to understand in isolation
-
-   🔧 Before changing:
-      Check for unrelated responsibilities before splitting; orchestration can legitimately have high fan-out
-      e.g., Split main.rs into cli.rs, config.rs, runner.rs
-```
+`--hotspots --verbose` and `--focus` show up to three internal references in
+each direction. Uses precede imports, then lower balance and higher strength
+come first. Use `--design --json` for all observations. A separate Git finding
+such as `api 3/5 · billing 3/3` means three joint edits among five edits to
+`api` and three to `billing`. The fractions describe editing history in the
+selected window. They do not establish a dependency or predict a future edit.
+The existing symmetric co-change ratio still determines the finding.
 
 ### More Options
 
@@ -511,8 +517,29 @@ verification status:
 
 ```bash
 cargo coupling --agent --focus analyzer ./src
+cargo coupling --focus design::planning --scope-diff ./src ./src/design
+cargo coupling --web --scope-diff ./src ./src/design
+cargo coupling --focus analyzer --backtest 10 ./src
 cargo coupling --agent --changed-since main ./src
 ```
+
+With `--scope-diff`, the positional path is the original scope. The option
+names a wider path containing all its analyzed sources. This second traversal
+shows additional consumers, declared-rule paths, shared build/test/release
+units and unexecuted test candidates. The project measurements, grade and
+priority list still describe the original scope. Keep the same `--focus`
+and run directly on the wider path to inspect its measurements.
+
+In **Plan a change**, choose **Trace impact** on a priority or select a module.
+Open a reference to read the measurement, review question and source line.
+When the server starts with `--scope-diff`, this view also lists additional
+targets in the wider tree. Test discovery cannot establish coverage.
+
+Use `--changed-since` to see added and removed dependencies alongside findings.
+Optional `[[forbidden_dependencies]]` entries flag declared directions for
+review. To evaluate an impact list against past edits, use
+[`--backtest`](docs/design-analysis.md#replay-a-review-against-git-history).
+These checks leave the grade and CI gate unchanged.
 
 See [Change review for humans and coding agents](docs/agent-review.md) for the
 JSON format, shared-rule impact paths, retained decision evidence, and the
@@ -589,6 +616,8 @@ Job-Focused Commands:
       --design                  Review change plans, design options and evidence
       --agent                   Emit bounded review JSON for coding agents
       --focus <MODULE>          Focus design review on a module and its consumers
+      --scope-diff <WIDER_PATH> Compare a --focus or --web selection with a wider scope
+      --backtest <N>            Replay --focus over N first-parent commits
       --context <PATH>          Load versioned design context from TOML
       --changed-since <GIT_REF> Inspect changed items, impact and test candidates
       --hotspots[=<N>]          Show top N refactoring targets [default: 5]

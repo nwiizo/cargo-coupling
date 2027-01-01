@@ -38,8 +38,17 @@ pub fn assess(
     thresholds: &IssueThresholds,
     request: AssessmentRequest<'_>,
 ) -> io::Result<DesignAssessment> {
-    let (context, context_path) =
-        context::load_context(request.path, request.context_path).map_err(io::Error::other)?;
+    Ok(review(metrics, config, thresholds, request)?.assessment)
+}
+
+pub fn review(
+    metrics: &ProjectMetrics,
+    config: &CompiledConfig,
+    thresholds: &IssueThresholds,
+    request: AssessmentRequest<'_>,
+) -> io::Result<Review> {
+    let (input, context_path) = context::load_review_context(request.path, request.context_path)
+        .map_err(io::Error::other)?;
     let inventory = SourceInventory::read(metrics, config.exclude_tests);
     let graph = DependencyGraph::from_metrics(metrics);
     let explicit_focus = request
@@ -60,12 +69,13 @@ pub fn assess(
             path
         }
     });
-    let mut fingerprint_context = context.clone();
-    for decision in &mut fingerprint_context.decisions {
+    let mut fingerprint_context = input.clone();
+    for decision in &mut fingerprint_context.design.decisions {
         decision.context_fingerprint = None;
     }
     let context_text = serde_json::to_vec(&fingerprint_context).map_err(io::Error::other)?;
     let context_fingerprint = fingerprint(&context_text);
+    let context = input.design;
     let mut effective_settings = config.effective_settings();
     effective_settings.thresholds.max_dependencies = thresholds.max_dependencies;
     effective_settings.thresholds.max_dependents = thresholds.max_dependents;
@@ -183,26 +193,24 @@ pub fn assess(
         &context,
         explicit_focus.as_deref(),
     );
+    let evidence = ReviewEvidence {
+        without_local_tests: if config.exclude_tests {
+            BTreeMap::new()
+        } else {
+            super::impact::test_gaps(&impact, metrics, &inventory)
+        },
+        dependency_changes: baseline_analysis
+            .as_ref()
+            .map(|base| {
+                super::boundaries::changes(&DependencyGraph::from_metrics(&base.metrics), &graph)
+            })
+            .unwrap_or_default(),
+    };
     let focused = request.focus.is_some() || request.changed_since.is_some();
     let focus: BTreeSet<_> = impact
         .iter()
-        .flat_map(|impact| {
-            std::iter::once(impact.origin.clone())
-                .chain(
-                    impact
-                        .reachability
-                        .paths
-                        .iter()
-                        .map(|path| path.module.clone()),
-                )
-                .chain(
-                    impact
-                        .contextual_reachability
-                        .paths
-                        .iter()
-                        .map(|path| path.module.clone()),
-                )
-        })
+        .flat_map(ChangeImpact::review_modules)
+        .cloned()
         .collect();
     let mut edges = edge_evidence(metrics, &graph);
     let exposures = inherited_exposure(metrics, &graph, &edges, request.git_used);
@@ -279,7 +287,7 @@ pub fn assess(
             order.module(&impact.origin),
         )
     });
-    let decisions = decisions(
+    let mut decisions = decisions(
         &context,
         &graph,
         request.changed_since.map(|_| &changed_modules),
@@ -287,8 +295,15 @@ pub fn assess(
         diff.as_ref(),
         &context_fingerprint,
     );
+    decisions.extend(super::boundaries::review(
+        &input.forbidden_dependencies,
+        &graph,
+        metrics.parse_failures > 0
+            || !metrics.skipped_crates.is_empty()
+            || !graph.unresolved.is_empty(),
+    ));
     let external_interfaces = structure::external_exposure(metrics, &graph, &inventory);
-    Ok(DesignAssessment {
+    let assessment = DesignAssessment {
         schema_version: 1,
         review_scope: if request.focus.is_some() {
             "module"
@@ -318,6 +333,10 @@ pub fn assess(
         runtime,
         decisions,
         baseline,
+    };
+    Ok(Review {
+        assessment,
+        evidence,
     })
 }
 
@@ -356,7 +375,10 @@ fn validate_bindings(
     Ok(())
 }
 
-fn edge_evidence(metrics: &ProjectMetrics, graph: &DependencyGraph) -> Vec<EdgeEvidence> {
+pub(crate) fn edge_evidence(
+    metrics: &ProjectMetrics,
+    graph: &DependencyGraph,
+) -> Vec<EdgeEvidence> {
     let modules =
         crate::metrics::target::ModuleIndex::new(&metrics.modules, &metrics.workspace_members);
     let mut edges: Vec<_> = metrics.couplings.iter().map(|edge| {

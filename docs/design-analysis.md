@@ -129,6 +129,56 @@ comparison. For `context-changed`, copy the prior report's
 that hash, so saving a decision does not immediately invalidate it. Declarations
 remain versioned in Git; the Web UI reads them and does not edit the TOML file.
 
+## Review a declared boundary
+
+Add a direction that should stay absent to `.coupling-context.toml`.
+
+```toml
+version = 1
+
+[[forbidden_dependencies]]
+id = "cart-internals"
+source = "orders"
+target = "pricing::cart"
+reason = "Orders must use the public pricing contract."
+```
+
+Both selectors match module names using the same glob syntax as components.
+Only distinct, resolved internal modules count. The example flags a direct
+`orders → pricing::cart` reference, including an import. The reverse direction
+and indirect paths do not trigger this rule. **Retained decisions** shows
+`review` with the observed pairs, `unknown` for missing selectors or incomplete
+analysis without a match, and `retain` when no match was observed in scope.
+Rule IDs and decision IDs share a namespace. These declarations affect
+review prompts only. They do not change severity, the grade or the CI gate.
+
+Use `--design --baseline HEAD` or `--changed-since HEAD` to compare distinct
+internal dependency pairs as well as findings. A rename can appear as a removal
+and an addition. Inspect the files before inferring a design change.
+
+## Replay a review against Git history
+
+```bash
+cargo coupling --focus analyzer --backtest 10 --impact-depth 2 --json ./src
+```
+
+The CLI examines the last ten first-parent commits from HEAD. For each ordinary
+commit that edited the focus file, it measures reachable consumers in the
+parent revision using today's analyzer, configuration, test filter and depth.
+It does not use working-tree edges, declared rules or co-change history to
+predict the targets. Use a fully qualified module name. Each parent analysis
+uses a temporary Git worktree, so start with a small window.
+
+The comparison counts module and commit pairs. `hits` are suggested consumers
+that were edited, `missed` are other edited modules, and `not_edited` are
+suggested consumers left unchanged. Precision divides total hits by total
+suggestions. Recall divides total hits by total mapped co-edits. A zero
+denominator yields `null` in JSON. Inspect `skipped` for merges, unavailable
+parents, unchanged or missing focus files and incomplete analyses. New or
+unmapped Rust files are listed separately and excluded from both denominators.
+Renames use the old path as a deletion and the new path as an addition.
+Co-edits can be incidental, and a useful review may require no code change.
+
 ## Compare scores and priorities
 
 Balance uses `max(abs(strength - distance), 1 - volatility)` for normalized
@@ -236,6 +286,12 @@ requested severity, while unchanged debt is retained.
    The matrix row depends on the column; counts represent distinct module pairs.
    Use **Inspect connections** to focus the 2D graph on a neighborhood.
 2. In **Plan a change**, select a change origin and depth, then **Trace impact**.
+   A current hotspot or priority also opens this review directly. Each direction
+   shows up to three direct references, with a review question and a source link.
+   Start with `cargo coupling --web --scope-diff ./src ./src/design` to compare
+   the current selection against a larger tree. The server reads that wider
+   path on each trace and keeps source links within the original scope.
+   A file without a local test may be exercised by a separate integration test.
    Impact arrows run from the changed provider toward affected consumers,
    opposite to dependency arrows. Follow a path into the graph.
 3. Enter a Git reference and choose **Compare changes**. Review **Changed source

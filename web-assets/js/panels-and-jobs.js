@@ -49,36 +49,42 @@ export function populateHotspots() {
     const container = document.getElementById('hotspot-list');
     if (!container || !state.graphData) return;
 
-    const hotspots = (state.graphData.hotspots || []).slice(0, 5).map(h => ({
-        id: h.module, label: h.module, score: h.score,
-        issues: h.issues.length, inCycle: h.in_cycle
-    }));
-
-    if (hotspots.length === 0) {
-        container.innerHTML = '<div class="no-data">No hotspots detected</div>';
+    container.replaceChildren();
+    const ja = state.currentLang === 'ja';
+    const hotspots = (state.graphData.hotspots || []).slice(0, 5);
+    if (!hotspots.length) {
+        container.textContent = ja ? 'ホットスポットはありません' : 'No hotspots detected';
         return;
     }
-
-    container.innerHTML = hotspots.map(h => `
-        <div class="hotspot-item" data-node-id="${h.id}">
-            <div class="hotspot-name">${escapeHtml(h.label)}</div>
-            <div class="hotspot-stats">
-                <span class="hotspot-score">Score: ${h.score}</span>
-                ${h.issues > 0 ? `<span class="hotspot-issues">${h.issues} issues</span>` : ''}
-                ${h.inCycle ? `<span class="hotspot-cycle">🔄</span>` : ''}
-            </div>
-        </div>
-    `).join('');
-
-    container.querySelectorAll('.hotspot-item').forEach(item => {
-        item.addEventListener('click', () => {
-            const nodeId = item.dataset.nodeId;
-            const node = state.cy.getElementById(nodeId);
-            if (node.length) {
-                selectNodeHandler(node);
-            }
+    for (const hotspot of hotspots) {
+        const row = document.createElement('div');
+        row.className = 'hotspot-item';
+        const select = document.createElement('button');
+        select.type = 'button';
+        select.className = 'hotspot-select';
+        const name = document.createElement('strong');
+        name.textContent = hotspot.module;
+        const stats = document.createElement('span');
+        stats.className = 'hotspot-score';
+        stats.textContent = `${ja ? '優先度' : 'Priority'} ${hotspot.score} · ${t('issues')} ${hotspot.issues.length}`;
+        if (hotspot.in_cycle) stats.textContent += ja ? ' · 循環あり' : ' · Cycle';
+        select.append(name, stats);
+        select.addEventListener('click', () => {
+            const node = state.cy?.getElementById(hotspot.module);
+            if (node?.length) selectNodeHandler(node);
         });
-    });
+        row.append(select);
+        if (!state.activeRevision && hotspot.file_path) {
+            const trace = document.createElement('button');
+            trace.type = 'button';
+            trace.className = 'design-button';
+            trace.textContent = ja ? '影響をたどる' : 'Trace impact';
+            trace.dataset.traceModule = hotspot.module;
+            trace.setAttribute('aria-label', `${trace.textContent} · ${hotspot.module}`);
+            row.append(trace);
+        }
+        container.append(row);
+    }
 }
 
 // =====================================================

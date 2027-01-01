@@ -11,6 +11,19 @@ use super::{
 use crate::ProjectMetrics;
 use std::collections::{BTreeMap, BTreeSet};
 
+impl ChangeImpact {
+    pub(super) fn review_modules(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.origin)
+            .chain(self.reachability.paths.iter().map(|path| &path.module))
+            .chain(
+                self.contextual_reachability
+                    .paths
+                    .iter()
+                    .map(|path| &path.module),
+            )
+    }
+}
+
 pub(super) fn change_impact(
     changes: &ChangeSet,
     graph: &DependencyGraph,
@@ -86,6 +99,37 @@ pub(super) fn change_impact(
         ChangeImpact { origin, changed_items: items.into_iter().collect(), reachability, contextual_reachability, lifecycle_peers: vec![], tests }
     }).collect();
     (impact, changed_modules)
+}
+
+/// Match files, including inline test modules, without treating a name match
+/// in an unrelated file as evidence of a local test.
+pub(super) fn test_gaps(
+    impact: &[ChangeImpact],
+    metrics: &ProjectMetrics,
+    inventory: &SourceInventory,
+) -> BTreeMap<String, Vec<String>> {
+    let files: BTreeSet<_> = inventory
+        .items
+        .iter()
+        .filter(|item| item.test_kind.is_test_function())
+        .map(|item| std::path::Path::new(&item.file_path))
+        .collect();
+    impact
+        .iter()
+        .map(|change| {
+            let gaps: BTreeSet<_> = change
+                .review_modules()
+                .filter(|name| {
+                    metrics
+                        .modules
+                        .get(*name)
+                        .is_some_and(|module| !files.contains(module.path.as_path()))
+                })
+                .cloned()
+                .collect();
+            (change.origin.clone(), gaps.into_iter().collect())
+        })
+        .collect()
 }
 
 pub fn contextual_impact(

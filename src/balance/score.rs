@@ -11,68 +11,6 @@ pub(crate) fn normalized_balance(strength: f64, distance: f64, volatility: f64) 
     (strength - distance).abs().max(1.0 - volatility)
 }
 
-#[cfg(test)]
-mod compensation_tests {
-    use super::*;
-    use crate::{Distance, IntegrationStrength, Volatility};
-
-    #[test]
-    fn binary_extremes_follow_the_balance_rule() {
-        for (strength, distance, volatility, expected) in [
-            (0.0, 0.0, 0.0, 1.0),
-            (0.0, 0.0, 1.0, 0.0),
-            (0.0, 1.0, 0.0, 1.0),
-            (0.0, 1.0, 1.0, 1.0),
-            (1.0, 0.0, 0.0, 1.0),
-            (1.0, 0.0, 1.0, 1.0),
-            (1.0, 1.0, 0.0, 1.0),
-            (1.0, 1.0, 1.0, 0.0),
-        ] {
-            assert_eq!(normalized_balance(strength, distance, volatility), expected);
-        }
-    }
-
-    #[test]
-    fn stability_compensates_for_every_strength_and_distance() {
-        for strength in [
-            IntegrationStrength::Intrusive,
-            IntegrationStrength::Functional,
-            IntegrationStrength::Model,
-            IntegrationStrength::Contract,
-        ] {
-            for distance in [
-                Distance::SameFunction,
-                Distance::SameModule,
-                Distance::DifferentModule,
-                Distance::DifferentCrate,
-            ] {
-                let coupling = CouplingMetrics::new(
-                    "consumer".into(),
-                    "provider".into(),
-                    strength,
-                    distance,
-                    Volatility::Low,
-                );
-                let score = BalanceScore::calculate(&coupling);
-                assert_eq!(score.score, 1.0, "{strength:?}, {distance:?}");
-                assert!(score.is_balanced());
-            }
-        }
-    }
-
-    #[test]
-    fn proximity_preserves_cohesion_when_implementation_is_volatile() {
-        let coupling = CouplingMetrics::new(
-            "a".into(),
-            "a".into(),
-            IntegrationStrength::Intrusive,
-            Distance::SameFunction,
-            Volatility::High,
-        );
-        assert_eq!(BalanceScore::calculate(&coupling).score, 1.0);
-    }
-}
-
 /// Balance score for a coupling relationship
 #[derive(Debug, Clone)]
 pub struct BalanceScore {
@@ -222,5 +160,67 @@ impl Default for IssueThresholds {
             exclude_tests: false,    // Include test code by default
             prelude_module_count: 0, // No prelude modules configured
         }
+    }
+}
+
+#[cfg(test)]
+mod compensation_tests {
+    use super::*;
+    use crate::{Distance, IntegrationStrength, Volatility};
+
+    #[test]
+    fn binary_extremes_follow_the_balance_rule() {
+        for (strength, distance, volatility, expected) in [
+            (0.0, 0.0, 0.0, 1.0),
+            (0.0, 0.0, 1.0, 0.0),
+            (0.0, 1.0, 0.0, 1.0),
+            (0.0, 1.0, 1.0, 1.0),
+            (1.0, 0.0, 0.0, 1.0),
+            (1.0, 0.0, 1.0, 1.0),
+            (1.0, 1.0, 0.0, 1.0),
+            (1.0, 1.0, 1.0, 0.0),
+        ] {
+            assert_eq!(normalized_balance(strength, distance, volatility), expected);
+        }
+    }
+
+    #[test]
+    fn stability_compensates_for_every_strength_and_distance() {
+        for strength in [
+            IntegrationStrength::Intrusive,
+            IntegrationStrength::Functional,
+            IntegrationStrength::Model,
+            IntegrationStrength::Contract,
+        ] {
+            for distance in [
+                Distance::SameFunction,
+                Distance::SameModule,
+                Distance::DifferentModule,
+                Distance::DifferentCrate,
+            ] {
+                let coupling = CouplingMetrics::new(
+                    "consumer".into(),
+                    "provider".into(),
+                    strength,
+                    distance,
+                    Volatility::Low,
+                );
+                let score = BalanceScore::calculate(&coupling);
+                assert_eq!(score.score, 1.0, "{strength:?}, {distance:?}");
+                assert!(score.is_balanced());
+            }
+        }
+    }
+
+    #[test]
+    fn proximity_preserves_cohesion_when_implementation_is_volatile() {
+        let coupling = CouplingMetrics::new(
+            "a".into(),
+            "a".into(),
+            IntegrationStrength::Intrusive,
+            Distance::SameFunction,
+            Volatility::High,
+        );
+        assert_eq!(BalanceScore::calculate(&coupling).score, 1.0);
     }
 }

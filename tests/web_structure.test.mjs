@@ -9,6 +9,16 @@ import { state, setGraph3d } from '../web-assets/js/state.js';
 import { populateCriticalIssues } from '../web-assets/js/panels-and-jobs.js';
 import { showFocusedIssueDetails } from '../web-assets/js/ui-controls.js';
 import { changeProfileRows } from '../web-assets/js/i18n.js';
+import { measurementRows } from '../web-assets/js/design-view.js';
+
+test('a change review keeps the observed balance and distinguishes zero from missing dimensions', () => {
+    const rows = measurementRows({ strength: .75, inferred_strength: 'Functional', distance: null, volatility: 0, balance: 1 });
+    const facts = Object.fromEntries(rows);
+    assert.equal(facts['Inferred strength'], 'Functional (0.75)');
+    assert.equal(facts['Provider volatility'], '0.00');
+    assert.equal(facts.Balance, '1.00');
+    assert.equal(facts.Distance, 'Unknown');
+});
 
 test('critical panel lists backend high and critical findings only', context => {
     const previousGraph = state.graphData;

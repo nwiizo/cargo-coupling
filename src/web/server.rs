@@ -90,9 +90,20 @@ pub async fn start_server_with_history_status(
     config: ServerConfig,
     git_used: bool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    start_server_with_scope(metrics, thresholds, config, git_used, None).await
+}
+
+/// A wider source tree can only be selected by the server operator.
+pub async fn start_server_with_scope(
+    metrics: ProjectMetrics,
+    thresholds: IssueThresholds,
+    config: ServerConfig,
+    git_used: bool,
+    wider_path: Option<PathBuf>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let history = load_history(&config, &thresholds);
     let source_root = analysis_source_root(&config.analysis_path);
-    let design = crate::design::assessment::assess(
+    let review = crate::design::assessment::review(
         &metrics,
         &config.analysis_config,
         &thresholds,
@@ -118,13 +129,18 @@ pub async fn start_server_with_history_status(
         analysis_config: config.analysis_config.clone(),
         git_months: config.git_months,
         no_git: config.no_git,
-        design,
+        design: review.assessment,
         context_path: config.context_path,
         design_slots: Arc::new(tokio::sync::Semaphore::new(1)),
     });
 
     let app = Router::new()
-        .merge(routes::api_routes())
+        .merge(routes::api_routes().layer(axum::Extension(Arc::new(
+            super::design::ReviewOptions {
+                evidence: review.evidence,
+                wider_path,
+            },
+        ))))
         .merge(routes::static_routes())
         .with_state(state);
 

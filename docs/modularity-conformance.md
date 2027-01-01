@@ -78,6 +78,26 @@ hypotheses about customer needs. These checks establish tool capabilities:
 candidate marked `not-run` until separately executed. Passing these fixtures does
 not claim safe replacement or completion of a real customer's change.
 
+## From a measurement to a pre-change check
+
+The English chapters in `balancing-coupling-in@71aeab7` inform the following
+choices. The unit of measurement remains a Rust source observation. Changing
+which module a reviewer plans to edit does not change the measured axes.
+
+| Question | Evidence to show | Counterexample to check |
+| --- | --- | --- |
+| What knowledge might cross the boundary? (chs. 5–7) | Keep the usage kind and source location beside the inferred strength. Ask what both sides must keep consistent. | A function call can implement a narrow contract. A shared rule can also require changes on both sides without any direct call. |
+| In which direction should I look? (chs. 7, 10) | A source dependency points from consumer to provider. Start with the provider's consumers when considering a change to it. Keep outbound observations separate. | A consumer can call two providers. A change to one provider does not by itself make the second provider an affected consumer. |
+| What stabilizes this observation? (chs. 8–11) | Separate the strength–distance difference from the contribution of low provider volatility. Show the change profile for that same observation. | For strength 0.75 and distance 0.50, the alignment is 0.25. With volatility 0 the balance is 1.00. With volatility 1 it is 0.25. A shift in business strategy warrants revisiting the stability assumption even with identical Rust code. |
+| Why inspect edits together? (ch. 9) | Give both file totals alongside the number of joint edits. Check shared requirements against mechanical edits and deferred work. | Three joint edits out of five edits to one file and three to the other give different fractions depending on the starting file. Neither fraction establishes causality or a runtime order. |
+| Is this the right boundary for the decision? (chs. 8, 12–13) | Repeat the focused traversal over more source files. Separate extra code consumers, declared rules, shared delivery units and test candidates. | An orders module outside pricing may consume the discount function. A catalog sharing a release unit may need coordination even without a code path. Neither changes the original score. |
+
+The numeric scale here is normalized to 0–1. Chapter 10 illustrates a 1–10
+scale. Its endpoints and compensation principle motivate this implementation,
+but the Rust syntax mapping and thresholds are project choices. Chapter 11's
+strategic changes can be explored with explicit scenarios. Confirm a new
+business requirement or release constraint before changing a boundary.
+
 ## Verification workflow
 
 Run focused regressions while changing behavior, then the repository's required

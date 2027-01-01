@@ -2,18 +2,21 @@
 
 use super::server::AppState;
 use crate::design::{
-    assessment::{AssessmentRequest, assess},
+    assessment::{AssessmentRequest, review},
     changes,
+    model::{DesignAssessment, ReviewEvidence},
+    references::{References, references},
+    scope::{self, ScopeDiff},
     source::SourceInventory,
 };
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::get,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 pub(super) fn routes() -> Router<Arc<AppState>> {
@@ -29,16 +32,61 @@ struct DesignQuery {
     focus: Option<String>,
 }
 
+#[derive(Serialize)]
+struct DesignResponse<'a> {
+    #[serde(flatten)]
+    report: &'a DesignAssessment,
+    #[serde(flatten)]
+    evidence: &'a ReviewEvidence,
+    origins: Vec<&'a String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    references: Option<References<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope_diff: Option<ScopeDiff>,
+}
+
+fn design_response(
+    state: &AppState,
+    report: &DesignAssessment,
+    evidence: &ReviewEvidence,
+    scope_diff: Option<ScopeDiff>,
+) -> Response {
+    let mut origins: Vec<_> = state.metrics.modules.keys().collect();
+    origins.sort();
+    let references = match report.impact.as_slice() {
+        [impact] => Some(references(&report.edges, &impact.origin)),
+        _ => None,
+    };
+    Json(DesignResponse {
+        report,
+        evidence,
+        origins,
+        references,
+        scope_diff,
+    })
+    .into_response()
+}
+
+#[derive(Default)]
+pub(super) struct ReviewOptions {
+    pub evidence: ReviewEvidence,
+    pub wider_path: Option<std::path::PathBuf>,
+}
+
 async fn get_design(
+    options: Option<Extension<Arc<ReviewOptions>>>,
     State(state): State<Arc<AppState>>,
     Query(query): Query<DesignQuery>,
 ) -> Response {
+    let options = options
+        .map(|Extension(options)| options)
+        .unwrap_or_default();
     if query.depth == Some(0) {
         return api_error(StatusCode::BAD_REQUEST, "Depth must be at least 1");
     }
     let reference = query.changed_since.filter(|s| !s.trim().is_empty());
     if reference.is_none() && query.focus.is_none() && query.depth.is_none() {
-        return Json(&state.design).into_response();
+        return design_response(&state, &state.design, &options.evidence, None);
     }
     let Ok(permit) = state.design_slots.clone().try_acquire_owned() else {
         return api_error(
@@ -57,17 +105,24 @@ async fn get_design(
         if changes::source_fingerprint(&inventory, &root) != state.design.provenance.source_fingerprint {
             return Err((StatusCode::CONFLICT, "Source files changed after startup. Restart cargo coupling --web to refresh the snapshot.".to_string()));
         }
-        let report = assess(&state.metrics, &state.analysis_config, &state.thresholds, AssessmentRequest {
+        let result = review(&state.metrics, &state.analysis_config, &state.thresholds, AssessmentRequest {
             path: &state.analysis_path, context_path: state.context_path.as_deref(), changed_since: reference.as_deref().map(str::trim), baseline: None, focus: query.focus.as_deref(),
             max_depth: query.depth.or(state.design.provenance.max_depth), git_months: state.git_months, git_used: state.design.provenance.git_used,
         }).map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))?;
+        let report = result.assessment;
         if report.provenance.context_fingerprint != state.design.provenance.context_fingerprint {
             return Err((StatusCode::CONFLICT, "Design context changed after startup. Restart cargo coupling --web to refresh the snapshot.".into()));
         }
-        Ok(report)
+        let scope_diff = match (&options.wider_path, query.focus, reference) {
+            (Some(path), Some(_), None) => Some(scope::compare(
+                &state.metrics, &report, &state.analysis_config, state.context_path.as_deref(), path,
+            ).map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))?),
+            _ => None,
+        };
+        Ok(design_response(&state, &report, &result.evidence, scope_diff))
     }).await;
     match result {
-        Ok(Ok(report)) => Json(report).into_response(),
+        Ok(Ok(response)) => response,
         Ok(Err((status, error))) => api_error(status, &error),
         Err(error) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
     }
@@ -114,7 +169,7 @@ mod tests {
         let metrics = crate::analyzer::analyze_project(dir.path()).unwrap();
         let config = CompiledConfig::empty();
         let thresholds = IssueThresholds::default();
-        let design = assess(
+        let design = crate::design::assessment::assess(
             &metrics,
             &config,
             &thresholds,
@@ -152,6 +207,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn focused_review_includes_only_selectable_origins_and_opted_in_scope() {
+        let (dir, state) = state();
+        let query = || DesignQuery {
+            changed_since: None,
+            focus: Some("a".into()),
+            depth: None,
+        };
+        let read = |response: Response| async move {
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 1_000_000)
+                .await
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+        };
+        let report = read(get_design(None, State(state.clone()), Query(query())).await).await;
+        assert_eq!(report["origins"], serde_json::json!(["a"]));
+        assert_eq!(report["references"]["consumers"]["total"], 0);
+        assert!(report.get("scope_diff").is_none());
+        let options = ReviewOptions {
+            wider_path: Some(dir.path().into()),
+            ..Default::default()
+        };
+        let report = read(
+            get_design(
+                Some(Extension(Arc::new(options))),
+                State(state),
+                Query(query()),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(report["scope_diff"]["wider_origin"], "a");
+        assert_eq!(
+            report["scope_diff"]["additional_consumers"],
+            serde_json::json!([])
+        );
+    }
+
+    #[tokio::test]
     async fn concurrent_design_requests_return_busy_until_capacity_is_released() {
         let (_dir, state) = state();
         let occupied = state.design_slots.clone().acquire_owned().await.unwrap();
@@ -160,10 +254,11 @@ mod tests {
             focus: Some("a".into()),
             depth: None,
         };
-        let result = get_design(State(state.clone()), Query(focused())).await;
+        let result = get_design(None, State(state.clone()), Query(focused())).await;
         assert_eq!(result.status(), StatusCode::SERVICE_UNAVAILABLE);
         // Reading the startup snapshot does not consume analysis capacity.
         let snapshot = get_design(
+            None,
             State(state.clone()),
             Query(DesignQuery {
                 changed_since: None,
@@ -174,7 +269,7 @@ mod tests {
         .await;
         assert_eq!(snapshot.status(), StatusCode::OK);
         drop(occupied);
-        let result = get_design(State(state.clone()), Query(focused())).await;
+        let result = get_design(None, State(state.clone()), Query(focused())).await;
         assert_eq!(result.status(), StatusCode::OK);
         assert_eq!(state.design_slots.available_permits(), 1);
     }
@@ -184,6 +279,7 @@ mod tests {
         let (dir, state) = state();
         std::fs::write(dir.path().join(".coupling-context.toml"), "version=1\n[[components]]\nname='a'\nmodules=['a']\nplanned_changes='Replace implementation'\n").unwrap();
         let result = get_design(
+            None,
             State(state.clone()),
             Query(DesignQuery {
                 focus: Some("a".into()),
@@ -201,6 +297,7 @@ mod tests {
         let (dir, state) = state();
         std::fs::write(dir.path().join("new.rs"), "pub fn added() {}\n").unwrap();
         let result = get_design(
+            None,
             State(state),
             Query(DesignQuery {
                 focus: None,
@@ -244,6 +341,7 @@ mod tests {
         assert_eq!(result.status(), StatusCode::OK);
         std::fs::write(dir.path().join("a.rs"), "pub fn changed() {}\n").unwrap();
         let result = get_design(
+            None,
             State(state),
             Query(DesignQuery {
                 focus: None,

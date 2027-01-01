@@ -36,6 +36,55 @@ impl Default for DesignContext {
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+pub(super) struct ReviewContext {
+    #[serde(flatten)]
+    pub design: DesignContext,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub forbidden_dependencies: Vec<ForbiddenDependency>,
+}
+
+impl ReviewContext {
+    fn parse(source: &str) -> Result<Self, ContextError> {
+        // Parse the extension separately so DesignContext can still reject
+        // unknown keys and existing clients can construct it unchanged.
+        let mut table: toml::Table = toml::from_str(source)?;
+        let forbidden_dependencies: Vec<ForbiddenDependency> = table
+            .remove("forbidden_dependencies")
+            .map(toml::Value::try_into)
+            .transpose()?
+            .unwrap_or_default();
+        let design: DesignContext = toml::Value::Table(table).try_into()?;
+        design.validate()?;
+        unique(
+            design
+                .decisions
+                .iter()
+                .map(|v| v.id.as_str())
+                .chain(forbidden_dependencies.iter().map(|v| v.id.as_str())),
+            "decision",
+        )?;
+        for rule in &forbidden_dependencies {
+            selector(&rule.source)?;
+            selector(&rule.target)?;
+            nonempty(&rule.reason)?;
+        }
+        Ok(Self {
+            design,
+            forbidden_dependencies,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ForbiddenDependency {
+    pub id: String,
+    pub source: String,
+    pub target: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Component {
@@ -292,6 +341,13 @@ pub fn load_context(
     path: &Path,
     explicit: Option<&Path>,
 ) -> Result<(DesignContext, Option<PathBuf>), ContextError> {
+    load_review_context(path, explicit).map(|(context, path)| (context.design, path))
+}
+
+pub(super) fn load_review_context(
+    path: &Path,
+    explicit: Option<&Path>,
+) -> Result<(ReviewContext, Option<PathBuf>), ContextError> {
     let selected = if let Some(explicit) = explicit {
         Some(explicit.to_path_buf())
     } else {
@@ -308,10 +364,10 @@ pub fn load_context(
     };
     match selected {
         Some(path) => Ok((
-            DesignContext::parse(&fs::read_to_string(&path)?)?,
+            ReviewContext::parse(&fs::read_to_string(&path)?)?,
             Some(fs::canonicalize(path)?),
         )),
-        None => Ok((DesignContext::default(), None)),
+        None => Ok((ReviewContext::default(), None)),
     }
 }
 

@@ -278,6 +278,7 @@ function initUI(data) {
         updateHeaderStats(state.graphData?.summary, state.graphData);
         clearDetails();
         populateCriticalIssues();
+        populateHotspots();
         populateTrustPanel();
         refreshDesignLanguage();
         refreshStructureLanguage();
@@ -724,12 +725,17 @@ function setupProjectionToggle() {
     canvas3dButton?.addEventListener('click', activate3dNetwork);
     canvasSpaceButton?.addEventListener('click', activateDimensionSpace);
     canvasReportButton?.addEventListener('click', activateReport);
-    document.getElementById('canvas-view-design')?.addEventListener('click', () => {
+    const activateDesign = module => {
         activateReport();
         hideReportView();
         currentView = 'design';
         canvasReportButton?.classList.remove('active');
-        showDesignView();
+        showDesignView(module);
+    };
+    document.getElementById('canvas-view-design')?.addEventListener('click', () => activateDesign());
+    document.getElementById('hotspot-list')?.addEventListener('click', event => {
+        const module = event.target.closest('[data-trace-module]')?.dataset.traceModule;
+        if (module && !state.activeRevision) activateDesign(module);
     });
     document.getElementById('canvas-view-structure')?.addEventListener('click', () => {
         activateReport(); hideReportView();
